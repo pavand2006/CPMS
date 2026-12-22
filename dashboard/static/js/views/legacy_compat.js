@@ -11,9 +11,16 @@ import { escapeHtml, formatRiskPct, hasPredictions, isHeuristicRul, riskClass } 
 export function mountLegacyCompatView(root, { route, reloadFleet }) {
   let destroyed = false;
   let searchTimer = null;
+  const detailCache = new Map();
 
   if (route.name === "machine" && route.param) {
     setState({ activeMachineId: route.param });
+  }
+  if (route.name === "predictions") {
+    const target = getState().pendingPredictionTarget;
+    if (target && target.machine_id) {
+      setState({ pendingPredictionTarget: null, activeMachineId: target.machine_id });
+    }
   }
 
   function renderCompatShell() {
@@ -299,22 +306,31 @@ export function mountLegacyCompatView(root, { route, reloadFleet }) {
     }
 
     const evaluated = hasPredictions(m);
+    const cachedDetail = detailCache.get(m.machine_id);
+    const lp = cachedDetail?.latest_prediction || null;
     const statusText = evaluated ? (m.health_status ?? m.latest_health_status) : "Not Evaluated";
     const rc = evaluated ? riskClass(statusText) : "dim";
     const probVal = evaluated ? (m.failure_probability ?? m.latest_failure_probability) : null;
     const pctDisplay = formatRiskPct(probVal);
     const pctClamped = probVal != null ? Math.min(Math.max(Number(probVal) * 100, 0), 100) : 0;
-    const rulRaw = evaluated ? (m.estimated_rul_cycles ?? m.latest_rul_cycles) : null;
+    const storedThreshold = m.latest_classification_threshold ?? m.classification_threshold ?? null;
+    const thresholdText = storedThreshold != null ? `${(Number(storedThreshold) * 100).toFixed(0)}%` : "Unavailable";
+    const predFailureVal = m.latest_predicted_failure ?? m.predicted_failure ?? null;
+    const predFailureText = predFailureVal === true ? "Failure Predicted" : predFailureVal === false ? "Below Threshold" : "Prediction Status Unavailable";
+    const modelVersionText = m.latest_model_version || lp?.model_name || m.latest_model_name || "Unavailable";
+    const rulRaw = evaluated ? (m.estimated_rul_cycles ?? m.latest_rul_cycles ?? lp?.estimated_rul_cycles) : null;
     const rulVal = rulRaw != null ? Number(rulRaw).toFixed(1) : "—";
     const heuristic = isHeuristicRul(m);
     const rulLabel = heuristic ? "Estimated remaining life (unvalidated heuristic)" : "Estimated remaining useful life";
-    const rulUnitText = rulRaw != null ? (heuristic ? "heuristic est." : "cycles") : "";
+    const rulUnitText = rulRaw != null ? (heuristic ? " — Unvalidated heuristic estimate" : ` ${lp?.rul_unit || m.rul_unit || "cycles"}`) : "";
     const rulSubNote = !evaluated
       ? "Run inference to generate estimate"
       : (heuristic ? "Linear tool-wear heuristic (not a trained RUL model)" : "Trained XGBoost RUL regressor");
-    const anomalyScore = evaluated && m.anomaly_score != null ? Number(m.anomaly_score).toFixed(3) : "—";
+    const rawAnomalyScore = m.anomaly_score ?? lp?.anomaly_score ?? null;
+    const anomalyScore = evaluated && rawAnomalyScore != null ? Number(rawAnomalyScore).toFixed(4) : "Unavailable";
     const isAnom = evaluated && Boolean(m.is_anomaly ?? m.latest_is_anomaly);
-    const factors = evaluated ? (m.top_contributing_factors || []) : [];
+    const factors = evaluated ? (m.top_contributing_factors || lp?.shap_factors || []) : [];
+    const recommendedAction = m.recommended_action || lp?.recommended_action || null;
 
     const metaBits = [
       m.name ? `Name: ${m.name}` : null,
@@ -365,7 +381,7 @@ export function mountLegacyCompatView(root, { route, reloadFleet }) {
           <div class="label">Model-estimated risk score</div>
           <div class="value ${rc}">${escapeHtml(pctDisplay)}</div>
           <div class="bar-track"><div class="bar-fill" style="width:${pctClamped}%; background: var(--risk-${rc === "hi" ? "high" : rc === "mod" ? "mod" : rc === "ok" ? "low" : "uneval"})"></div></div>
-          <div class="sub">${evaluated ? `Threshold: ${m.classification_threshold != null ? escapeHtml((m.classification_threshold * 100).toFixed(0) + "%") : "50%"} &bull; ${m.predicted_failure ? "Failure Predicted" : "Below Threshold"}` : "No predictions recorded yet"}</div>
+          <div class="sub">${evaluated ? `Threshold: ${escapeHtml(thresholdText)} &bull; ${escapeHtml(predFailureText)} &bull; Model: ${escapeHtml(modelVersionText)}` : "No predictions recorded yet"}</div>
         </div>
         <div class="card">
           <div class="label">${escapeHtml(rulLabel)}</div>
@@ -380,11 +396,11 @@ export function mountLegacyCompatView(root, { route, reloadFleet }) {
       </div>
 
       <div class="section">
-        <h2><span>Top contributing factors (SHAP — non-causal attributions)</span></h2>
+        <h2><span id="shapHeadingText">${factors[0]?.method === "fallback_feature_importance" ? "Top contributing factors (Fallback feature importance — SHAP unavailable)" : "Top contributing factors (SHAP — non-causal attributions)"}</span></h2>
         <div id="shapFactorsContainer"></div>
       </div>
 
-      <div class="action-banner ${rc}">${escapeHtml(evaluated ? (m.recommended_action || "Model-estimated risk is below the configured alert threshold. Continue scheduled inspections and routine maintenance.") : "No prediction available. Submit valid sensor data to evaluate this machine.")}</div>
+      <div class="action-banner ${rc}">${escapeHtml(evaluated ? (recommendedAction || "Model-estimated risk is below the configured alert threshold. Continue scheduled inspections and routine maintenance.") : "No prediction available. Submit valid sensor data to evaluate this machine.")}</div>
 
       ${buildPredictFormHtml(m)}
       ${buildHistoryAndAdminHtml(m.machine_id)}
@@ -393,6 +409,18 @@ export function mountLegacyCompatView(root, { route, reloadFleet }) {
     renderAlertsSection(fleet, summary);
     renderShapFactors(factors, evaluated);
     bindMainEvents(m.machine_id);
+    if (evaluated && !cachedDetail && m.anomaly_score == null) {
+      const orgToken = currentOrgToken();
+      apiRequest(`/machines/${encodeURIComponent(m.machine_id)}`, { signal: nextRequestSignal() })
+        .then((detail) => {
+          if (destroyed || orgToken !== currentOrgToken()) return;
+          detailCache.set(m.machine_id, detail);
+          if (getState().activeMachineId === m.machine_id) {
+            renderMainPanel(getState().fleet || fleet, getState().fleetSummary, m.machine_id);
+          }
+        })
+        .catch(() => {});
+    }
     loadHistory();
     loadModelsInfo();
     if (isAdmin()) loadAdminData();

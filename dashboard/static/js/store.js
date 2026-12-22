@@ -12,6 +12,7 @@ const initialState = {
   activeMachineId: null,
   historyFilterMachine: null,
   pendingCompatFilter: null,
+  pendingPredictionTarget: null,
   apiConnected: false,
   loading: false,
   error: null,
@@ -64,6 +65,7 @@ export function beginOrgSwitch() {
     activeMachineId: null,
     historyFilterMachine: null,
     pendingCompatFilter: null,
+    pendingPredictionTarget: null,
     error: null,
   });
   return { orgToken: nextToken, signal: activeAbortController.signal };

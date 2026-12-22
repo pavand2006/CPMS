@@ -534,6 +534,14 @@ class FleetSummaryResponse(BaseModel):
     risk_score_disclaimer: str
 
 
+class AttentionMachineListResponse(BaseModel):
+    organization_id: int
+    total_eligible: int
+    limit: int
+    ranking_policy: str
+    machines: list[MachineRecord]
+
+
 class MachineListPage(BaseModel):
     total: int
     page: int
@@ -1214,6 +1222,31 @@ def get_fleet_summary(
                 "verified real-world failure probabilities."
             ),
         }
+    )
+
+
+@app.get("/fleet/attention", response_model=AttentionMachineListResponse)
+def get_fleet_attention(
+    limit: int = Query(10, ge=1, le=50),
+    ctx: AuthContext = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Return bounded, deterministic organization-scoped equipment attention candidates."""
+    machines, total_eligible = crud.get_attention_machines(
+        db,
+        organization_id=ctx.organization.id,
+        limit=limit,
+    )
+    return AttentionMachineListResponse(
+        organization_id=ctx.organization.id,
+        total_eligible=total_eligible,
+        limit=limit,
+        ranking_policy=(
+            "Rule-based operational ranking: HIGH RISK > MODERATE RISK > anomaly-flagged HEALTHY, "
+            "then anomaly flag, latest_prediction_at DESC, machine_id ASC. Raw scores across AI4I "
+            "and C-MAPSS are uncalibrated and not directly cross-comparable."
+        ),
+        machines=[_machine_to_record(m) for m in machines],
     )
 
 

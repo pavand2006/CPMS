@@ -1,11 +1,14 @@
 /** CPMS Frontend Bootstrapper (Stage 07B Application Shell). */
 import { ApiError, apiRequest, setCsrfProvider } from "./api.js";
+import { closeActiveDialog } from "./components/dialog.js";
 import { initShell } from "./components/shell.js";
 import { announceToast } from "./components/toast.js";
 import { createRouter, ROUTES } from "./router.js";
 import { beginOrgSwitch, currentOrgToken, getState, nextRequestSignal, setState } from "./store.js";
 import { escapeHtml } from "./utils.js";
 import { mountLegacyCompatView } from "./views/legacy_compat.js";
+import { mountMachineDetailView } from "./views/machine_detail.js";
+import { mountMachinesView } from "./views/machines.js";
 import { mountOverviewView } from "./views/overview.js";
 
 setCsrfProvider(() => getState().csrfToken);
@@ -34,6 +37,7 @@ function renderAppError(title, message, { showRetry = true } = {}) {
 }
 
 async function handleSwitchOrg(orgId) {
+  closeActiveDialog();
   const { orgToken, signal } = beginOrgSwitch();
   try {
     const me = await apiRequest("/auth/switch-org", {
@@ -154,6 +158,12 @@ function mountCurrentRoute() {
   if (activeRouteState.name === "overview") {
     return mountOverviewView(root);
   }
+  if (activeRouteState.name === "machines") {
+    return mountMachinesView(root);
+  }
+  if (activeRouteState.name === "machine") {
+    return mountMachineDetailView(root, activeRouteState.param);
+  }
 
   return mountLegacyCompatView(root, {
     route: activeRouteState,
@@ -164,6 +174,7 @@ function mountCurrentRoute() {
 initShell({ onSwitchOrg: handleSwitchOrg, onLogout: handleLogout });
 
 const router = createRouter((route) => {
+  closeActiveDialog();
   activeRouteState = route;
   const meta = ROUTES[route.name] || { title: "View Not Found", navId: null };
   setState({ route: { name: route.name, param: route.param, title: meta.title, navId: meta.navId } });

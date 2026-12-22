@@ -357,6 +357,55 @@ def get_fleet_summary(db: Session, *, organization_id: int) -> dict:
     }
 
 
+def get_attention_machines(
+    db: Session,
+    *,
+    organization_id: int,
+    limit: int = 10,
+) -> tuple[list[Machine], int]:
+    """Return highest-priority active evaluated machines requiring attention.
+
+    Rule-based operational ranking (does not treat cross-model raw scores as
+    calibrated comparable probabilities):
+      1. Operational risk tier: HIGH RISK -> MODERATE RISK -> HEALTHY
+      2. Anomaly flag: flagged -> normal
+      3. Latest prediction timestamp descending
+      4. Machine ID ascending (deterministic tie-breaker)
+    """
+    eligible_filter = (
+        (Machine.organization_id == organization_id)
+        & (Machine.is_archived.is_(False))
+        & (Machine.prediction_count > 0)
+        & (
+            Machine.latest_health_status.in_(["HIGH RISK", "MODERATE RISK"])
+            | Machine.latest_is_anomaly.is_(True)
+        )
+    )
+    total_eligible = db.scalar(select(func.count(Machine.id)).where(eligible_filter)) or 0
+
+    tier_rank = case(
+        (Machine.latest_health_status == "HIGH RISK", 0),
+        (Machine.latest_health_status == "MODERATE RISK", 1),
+        else_=2,
+    )
+    anom_rank = case((Machine.latest_is_anomaly.is_(True), 0), else_=1)
+
+    machines = list(
+        db.scalars(
+            select(Machine)
+            .where(eligible_filter)
+            .order_by(
+                asc(tier_rank),
+                asc(anom_rank),
+                desc(Machine.latest_prediction_at),
+                asc(Machine.machine_id),
+            )
+            .limit(limit)
+        ).all()
+    )
+    return machines, int(total_eligible)
+
+
 # ---------------------------------------------------------------------------
 # PredictionRecord helpers (strictly organization-scoped)
 # ---------------------------------------------------------------------------

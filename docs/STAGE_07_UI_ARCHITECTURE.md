@@ -197,3 +197,23 @@
   2. **Approved**: **Dark-First Palette (`#0B0F19` / `#151B28` / `#3B82F6`)** and local system font stacks (no external Google Fonts).
   3. **Approved**: **Hash-based view routing** under `/dashboard#<view>` (preserving `/dashboard`, `/login`, `/register` backend URLs).
   4. **Approved**: **Incremental Stage 07B–07H** implementation roadmap.
+
+---
+
+## Stage 07D Implementation Status (Machine Inventory & Details)
+
+- **Dedicated Views Implemented**:
+  - `#machines` -> `dashboard/static/js/views/machines.js` (server-side search/filter/sort/pagination, `/fleet/summary` stats strip, role-aware `Register Machine`, `Edit`, `Archive`/`Restore`, `Inspect`).
+  - `#machine/<machine_id>` -> `dashboard/static/js/views/machine_detail.js` (breadcrumb, full immutable vs. editable metadata including `manufacturer`, `model_number`, `updated_at`, `archived_at`, `Latest Stored Prediction`, `Not Evaluated` state, latest prediction summary with stored threshold/model version and AI4I `— Unvalidated heuristic estimate` wording, SHAP/fallback attribution with non-causal disclaimer, recent history, pre-targeted `#predictions` / `#history` links).
+- **Stage 07D.1 Prediction Metadata Fix**:
+  - Fixed `legacy_compat.js` field mapping (`latest_classification_threshold`, `latest_predicted_failure`, `latest_model_version`), removed silent `50%` threshold fallback (displays `"Unavailable"` when missing), and fetched `/machines/{id}` for stored `anomaly_score` and `shap_factors`.
+- **Reusable Components**:
+  - `dashboard/static/js/components/dialog.js` (accessible modal with focus trap, `Escape` handling, scroll lock, focus restoration; closed on org-switch and route change).
+  - `dashboard/static/js/components/machine_form.js` (Register, Edit, Archive, Restore dialogs; distinguishes optional AI4I metadata type from inference-time `L`/`M`/`H` selection).
+  - `dashboard/static/js/components/pagination.js` (page size and page navigation controls).
+  - `dashboard/static/css/machines.css`.
+- **Backend Extension**:
+  - `GET /fleet/attention` (`limit` 1–50, `require_auth`, read-only) in `src/serving/main.py` and `src/db/crud.py`, consumed by `overview.js` to resolve the Stage 07C pagination limit across `>200` evaluated / `>50` anomalous machines.
+- **Transitional Views Remaining in `legacy_compat.js`**: `#predictions`, `#history`, `#analytics`, `#organization`, `#account`.
+- **Deferred Stage 07G Refinements**: Balanced 5-card KPI grid, sans-serif KPI numerals, `Low Risk` badge terminology, secondary button prominence, final responsive/WCAG AA polish, and demo organization branding.
+- **Verification**: `90 passed, 0 failed, 0 skipped` (`pytest tests/ -v`), `28/28` disposable-DB live integration passed, `46/46` original manual acceptance passed, `20/20` targeted manual acceptance passed, `3/3` visual review accepted; artifact and `pdm_local.db` checksum reconciliation verified.

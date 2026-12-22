@@ -415,17 +415,16 @@ export function mountOverviewView(root) {
     const errors = {};
 
     try {
-      const [sumRes, riskMachRes, anomMachRes, archMachRes, histRes] = await Promise.allSettled([
+      const [sumRes, attRes, archMachRes, histRes] = await Promise.allSettled([
         apiRequest("/fleet/summary", { signal }),
-        apiRequest("/machines?status=active&sort_by=latest_risk_score&sort_order=desc&page=1&page_size=200", { signal }),
-        apiRequest("/machines?status=active&is_anomaly=true&page=1&page_size=50", { signal }),
+        apiRequest("/fleet/attention?limit=6", { signal }),
         apiRequest("/machines?status=archived&page=1&page_size=200", { signal }),
         apiRequest("/history?page=1&page_size=8", { signal }),
       ]);
 
       if (destroyed || orgToken !== currentOrgToken()) return;
 
-      const results = [sumRes, riskMachRes, anomMachRes, archMachRes, histRes];
+      const results = [sumRes, attRes, archMachRes, histRes];
       const aborted = results.some(r => r.status === "rejected" && r.reason?.isAborted);
       if (aborted) return;
 
@@ -435,7 +434,7 @@ export function mountOverviewView(root) {
         return;
       }
 
-      if (sumRes.status === "rejected" && riskMachRes.status === "rejected" && histRes.status === "rejected") {
+      if (sumRes.status === "rejected" && attRes.status === "rejected" && histRes.status === "rejected") {
         const msg = sumRes.reason?.message || "Failed to load fleet overview";
         if (lastData) {
           lastData = { ...lastData, isStale: true, errors: { ...lastData.errors, refresh: msg } };
@@ -458,12 +457,10 @@ export function mountOverviewView(root) {
       if (sumRes.status === "rejected") errors.summary = sumRes.reason?.message || "Error";
 
       let attentionList = [];
-      if (riskMachRes.status === "fulfilled" || anomMachRes.status === "fulfilled") {
-        const mRisk = riskMachRes.status === "fulfilled" ? (riskMachRes.value?.machines || []) : [];
-        const mAnom = anomMachRes.status === "fulfilled" ? (anomMachRes.value?.machines || []) : [];
-        attentionList = prioritizeAttentionMachines([...mRisk, ...mAnom], 6);
+      if (attRes.status === "fulfilled") {
+        attentionList = attRes.value?.machines || [];
       } else {
-        errors.attention = riskMachRes.reason?.message || "Error";
+        errors.attention = attRes.reason?.message || "Error";
       }
 
       const archivedIds = new Set(
