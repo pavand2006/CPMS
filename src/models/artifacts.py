@@ -117,6 +117,9 @@ def write_training_metadata(
     selected_classifier: str,
     evaluation_metrics: dict[str, Any],
     evaluation_notes: list[str],
+    training_duration_seconds: Optional[float] = None,
+    split_info: Optional[dict[str, Any]] = None,
+    test_evaluation_status: str = "reserved",
 ) -> Path:
     """Write machine-readable `training_metadata.json` with artifact SHA-256 checksums."""
     output_dir = Path(output_dir).resolve()
@@ -151,7 +154,10 @@ def write_training_metadata(
         "feature_count": len(feature_names),
         "feature_names": feature_names,
         "split_methodology": split_methodology,
+        "split_info": split_info,
         "selected_classifier": selected_classifier,
+        "training_duration_seconds": training_duration_seconds,
+        "test_evaluation_status": test_evaluation_status,
         "evaluation_metrics": evaluation_metrics,
         "evaluation_notes": evaluation_notes,
         "git_commit": git_info["git_commit"],

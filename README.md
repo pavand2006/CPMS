@@ -119,6 +119,11 @@ MODEL_DIR_AI4I="runtime_artifacts/models_ai4i" \
 pytest tests/ -v
 ```
 
+### Evaluation Methodology & Known Limitations
+- **NASA C-MAPSS FD001:** Uses `GroupShuffleSplit` (`80/20`, `seed=42`) grouped by `unit_number` with causal backward-looking rolling features; Isolation Forest and `StandardScaler` fit strictly on healthy training-unit cycles (`RUL > train median`) and evaluate on unseen validation units. Official `test_FD001.txt` + `RUL_FD001.txt` evaluation is reserved behind `--evaluate-test` until model freeze.
+- **AI4I 2020:** Uses a deterministic `70/15/15` stratified train/validation/test split (`seed=42`); `UDI`, `Product ID`, `Type`, `machine_failure`, and failure subtypes (`TWF`, `HDF`, `PWF`, `OSF`, `RNF`) are excluded from features. Isolation Forest fits strictly on non-failed training rows. The 15% test split is reserved behind `--evaluate-test`.
+- **Known Limitations:** Anomaly evaluation uses failure labels as proxy ground truth (no independently annotated anomaly labels exist). AI4I has no time-series RUL target (`/predict/ai4i` returns an unvalidated linear tool-wear heuristic).
+
 ### Dependency Management & Model Compatibility
 - **`requirements.txt`** pins all direct dependencies; **`constraints.txt`** records the resolved transitive dependency tree (`Python 3.11.18`, macOS `arm64`).
 - **Model Artifact Compatibility:** `.joblib` artifacts are sensitive to `scikit-learn`, `xgboost`, and `numpy` versions. Always retrain or verify artifacts against `training_metadata.json` when upgrading ML dependencies.
