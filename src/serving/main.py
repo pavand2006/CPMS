@@ -1,54 +1,53 @@
-"""FastAPI serving layer for the predictive maintenance platform.
+"""FastAPI serving layer for the Cloud Predictive Maintenance System (CPMS).
 
-Endpoints (unchanged contracts):
-  GET  /health                 - service liveness
-  GET  /models/info            - which models are loaded / their metrics
-  POST /predict                - C-MAPSS: failure prob, RUL, anomaly, SHAP factors
-  POST /predict/ai4i           - AI4I 2020: failure prob, anomaly, SHAP factors
-  GET  /machines               - live fleet health snapshot (now DB-backed)
-  GET  /dashboard              - serve the HTML monitoring dashboard
-
-New endpoints (persistence layer):
-  GET  /history                - paginated, filterable prediction history
-  GET  /history/{machine_id}   - history for one machine
-  GET  /machines/db            - all known machines from the DB with latest state
+Endpoints:
+  GET  /                         - serve the HTML monitoring dashboard
+  GET  /dashboard                - serve the HTML monitoring dashboard
+  GET  /health                   - service liveness and model readiness
+  GET  /models/info              - loaded models and baseline validation leaderboards
+  POST /predict                  - C-MAPSS: failure prob, trained RUL, anomaly, SHAP
+  POST /predict/ai4i             - AI4I 2020: failure prob, heuristic RUL, anomaly, SHAP
+  GET  /machines                 - read-only fleet health snapshot (DB-backed)
+  GET  /history                  - paginated, filterable prediction history
+  GET  /history/{machine_id}     - history for one machine
+  GET  /machines/db              - all known machines from the DB with latest state
   GET  /machines/db/{machine_id} - single machine record
-
-Run locally (no Postgres needed — falls back to SQLite):
-  uvicorn src.serving.main:app --reload --port 8000
-
-Run with Postgres (Docker Compose or env var):
-  DATABASE_URL=postgresql+psycopg2://pdm:pdm@localhost:5432/pdm \\
-    uvicorn src.serving.main:app --reload --port 8000
 """
+from __future__ import annotations
+
+import logging
 import os
 import sys
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import joblib
-import pandas as pd
 import numpy as np
-from datetime import datetime
-from typing import Optional
-
-from fastapi import FastAPI, HTTPException, Depends, Query
+import pandas as pd
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
+from starlette.responses import FileResponse
 
+from src.db import crud
+from src.db.session import Base, engine, get_db
 from src.models.artifacts import resolve_model_dir
 from src.models.explain import build_explainer, top_contributing_factors
-from src.db.session import engine, get_db, Base
-from src.db import crud
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Model artifact paths (configurable via MODEL_DIR and MODEL_DIR_AI4I env vars)
 # ---------------------------------------------------------------------------
 MODEL_DIR = resolve_model_dir("models", "MODEL_DIR")
 MODEL_DIR_AI4I = resolve_model_dir("models_ai4i", "MODEL_DIR_AI4I")
+
+SAMPLE_MACHINE_IDS: frozenset[str] = frozenset({"M-1024", "M-1031", "M-1007", "M-1042"})
 
 
 def _active_model_dir() -> Path:
@@ -67,40 +66,18 @@ DASHBOARD_PATH = Path(__file__).resolve().parents[2] / "dashboard" / "index.html
 if not DASHBOARD_PATH.exists():
     DASHBOARD_PATH = Path(__file__).resolve().parents[3] / "pdm-dashboard.html"
 
-# ---------------------------------------------------------------------------
-# App
-# ---------------------------------------------------------------------------
-app = FastAPI(
-    title="Predictive Maintenance API",
-    description=(
-        "Failure prediction, anomaly detection, RUL estimation, and SHAP "
-        "explainability for industrial sensor data. All predictions are "
-        "persisted to PostgreSQL (or SQLite in local/CI mode) with full "
-        "history and filtering support."
-    ),
-    version="2.0.0",
-)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 _state: dict = {}
 
 
 # ---------------------------------------------------------------------------
-# Startup
+# Model loading & lifespan
 # ---------------------------------------------------------------------------
-@app.on_event("startup")
-def startup():
-    # 1. Ensure tables exist (idempotent — Alembic handles migrations in prod)
-    Base.metadata.create_all(bind=engine)
-
-    # 2. Load ML artifacts
+def load_models_into_state() -> None:
+    """Reset and load C-MAPSS and AI4I artifacts from configured directories."""
+    _state.clear()
     model_dir = _active_model_dir()
     model_dir_ai4i = _active_model_dir_ai4i()
+
     try:
         _state["clf"] = joblib.load(model_dir / "failure_classifier.joblib")
         _state["clf_features"] = joblib.load(model_dir / "failure_classifier_features.joblib")
@@ -114,10 +91,16 @@ def startup():
         _state["ready"] = True
     except FileNotFoundError:
         _state["ready"] = False
+    except Exception as exc:
+        logger.exception("Failed to load C-MAPSS models from %s: %s", model_dir, exc)
+        _state["ready"] = False
+        _state["cmapss_load_error"] = str(exc)
 
     try:
         _state["ai4i_clf"] = joblib.load(model_dir_ai4i / "failure_classifier.joblib")
-        _state["ai4i_clf_features"] = joblib.load(model_dir_ai4i / "failure_classifier_features.joblib")
+        _state["ai4i_clf_features"] = joblib.load(
+            model_dir_ai4i / "failure_classifier_features.joblib"
+        )
         _state["ai4i_iso"] = joblib.load(model_dir_ai4i / "anomaly_detector.joblib")
         _state["ai4i_iso_scaler"] = joblib.load(model_dir_ai4i / "anomaly_scaler.joblib")
         _state["ai4i_iso_features"] = joblib.load(model_dir_ai4i / "anomaly_features.joblib")
@@ -126,10 +109,44 @@ def startup():
         _state["ai4i_ready"] = True
     except FileNotFoundError:
         _state["ai4i_ready"] = False
+    except Exception as exc:
+        logger.exception("Failed to load AI4I models from %s: %s", model_dir_ai4i, exc)
+        _state["ai4i_ready"] = False
+        _state["ai4i_load_error"] = str(exc)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    load_models_into_state()
+    yield
+    _state.clear()
 
 
 # ---------------------------------------------------------------------------
-# Pydantic schemas — request bodies (unchanged)
+# App
+# ---------------------------------------------------------------------------
+app = FastAPI(
+    title="Predictive Maintenance API",
+    description=(
+        "Failure prediction, anomaly detection, RUL estimation, and SHAP "
+        "explainability for industrial sensor data. All predictions are "
+        "persisted to PostgreSQL (or SQLite in local/CI mode) with full "
+        "history and filtering support."
+    ),
+    version="2.0.0",
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------------------------------------------------------------------------
+# Pydantic schemas — request bodies
 # ---------------------------------------------------------------------------
 class SensorReading(BaseModel):
     machine_id: str = Field(..., examples=["M-1024"])
@@ -149,7 +166,7 @@ class AI4IReading(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Pydantic schemas — response bodies (unchanged core fields + model_name)
+# Pydantic schemas — response bodies
 # ---------------------------------------------------------------------------
 class PredictionResponse(BaseModel):
     machine_id: str
@@ -159,10 +176,12 @@ class PredictionResponse(BaseModel):
     is_anomaly: bool
     anomaly_score: float
     estimated_rul_cycles: float
+    rul_method: str = "trained_xgb_regressor"
+    rul_unit: str = "cycles"
     top_contributing_factors: list[dict]
     recommended_action: str
     model_name: Optional[str] = None
-    prediction_id: Optional[int] = None  # DB row id, useful for auditing
+    prediction_id: Optional[int] = None
 
 
 class AI4IPredictionResponse(BaseModel):
@@ -177,12 +196,16 @@ class AI4IPredictionResponse(BaseModel):
     model_name: Optional[str] = None
     prediction_id: Optional[int] = None
     estimated_rul_cycles: Optional[float] = None
+    rul_method: str = "tool_wear_linear_heuristic"
+    rul_unit: str = "unvalidated_heuristic_estimate"
 
 
 # ---------------------------------------------------------------------------
-# Pydantic schemas — history / machine endpoints (new)
+# Pydantic schemas — history / machine endpoints
 # ---------------------------------------------------------------------------
 class PredictionHistoryItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     machine_id: str
     dataset: str
@@ -191,13 +214,12 @@ class PredictionHistoryItem(BaseModel):
     is_anomaly: bool
     anomaly_score: float
     estimated_rul_cycles: Optional[float]
+    rul_method: str
+    rul_unit: str
     recommended_action: str
     model_name: Optional[str]
     shap_factors: Optional[list[dict]]
     predicted_at: str
-
-    class Config:
-        from_attributes = True
 
 
 class PredictionHistoryPage(BaseModel):
@@ -208,19 +230,21 @@ class PredictionHistoryPage(BaseModel):
 
 
 class MachineRecord(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     machine_id: str
     dataset: str
     latest_failure_probability: Optional[float]
     latest_health_status: Optional[str]
     latest_is_anomaly: Optional[bool]
     latest_rul_cycles: Optional[float]
+    rul_method: str
+    rul_unit: str
+    is_sample: bool = False
     latest_model_name: Optional[str]
     prediction_count: int
     first_seen_at: str
     last_seen_at: str
-
-    class Config:
-        from_attributes = True
 
 
 class MachineListPage(BaseModel):
@@ -233,6 +257,26 @@ class MachineListPage(BaseModel):
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _format_utc_iso(dt: Optional[datetime]) -> str:
+    if dt is None:
+        return _utcnow_iso()
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+def _rul_metadata_for_dataset(dataset: str) -> tuple[str, str]:
+    if dataset == "cmapss":
+        return "trained_xgb_regressor", "cycles"
+    return "tool_wear_linear_heuristic", "unvalidated_heuristic_estimate"
+
+
 def _health_status(prob: float) -> str:
     if prob >= 0.7:
         return "HIGH RISK"
@@ -250,6 +294,7 @@ def _recommended_action(status: str, is_anomaly: bool) -> str:
 
 
 def _record_to_item(r) -> PredictionHistoryItem:
+    rul_method, rul_unit = _rul_metadata_for_dataset(r.dataset)
     return PredictionHistoryItem(
         id=r.id,
         machine_id=r.machine_id,
@@ -259,14 +304,17 @@ def _record_to_item(r) -> PredictionHistoryItem:
         is_anomaly=r.is_anomaly,
         anomaly_score=r.anomaly_score,
         estimated_rul_cycles=r.estimated_rul_cycles,
+        rul_method=rul_method,
+        rul_unit=rul_unit,
         recommended_action=r.recommended_action,
         model_name=r.model_name,
         shap_factors=r.shap_factors,
-        predicted_at=r.predicted_at.isoformat() + "Z",
+        predicted_at=_format_utc_iso(r.predicted_at),
     )
 
 
 def _machine_to_record(m) -> MachineRecord:
+    rul_method, rul_unit = _rul_metadata_for_dataset(m.dataset)
     return MachineRecord(
         machine_id=m.machine_id,
         dataset=m.dataset,
@@ -274,10 +322,13 @@ def _machine_to_record(m) -> MachineRecord:
         latest_health_status=m.latest_health_status,
         latest_is_anomaly=m.latest_is_anomaly,
         latest_rul_cycles=m.latest_rul_cycles,
+        rul_method=rul_method,
+        rul_unit=rul_unit,
+        is_sample=m.machine_id in SAMPLE_MACHINE_IDS,
         latest_model_name=m.latest_model_name,
         prediction_count=m.prediction_count or 0,
-        first_seen_at=m.first_seen_at.isoformat() + "Z",
-        last_seen_at=m.last_seen_at.isoformat() + "Z",
+        first_seen_at=_format_utc_iso(m.first_seen_at),
+        last_seen_at=_format_utc_iso(m.last_seen_at),
     )
 
 
@@ -296,10 +347,7 @@ def _persist_prediction(
     shap_factors: list[dict],
     input_features: Optional[dict],
 ) -> int:
-    """Write machine snapshot + prediction record inside one transaction.
-
-    Returns the new PredictionRecord.id.
-    """
+    """Write machine snapshot + prediction record inside one transaction."""
     machine = crud.get_or_create_machine(db, machine_id=machine_id, dataset=dataset)
     crud.update_machine_snapshot(
         db,
@@ -327,6 +375,83 @@ def _persist_prediction(
     db.commit()
     db.refresh(record)
     return record.id
+
+
+def run_ai4i_inference_and_persist(
+    reading: AI4IReading,
+    db: Session,
+    *,
+    is_sample: bool = False,
+) -> AI4IPredictionResponse:
+    """Run AI4I inference, compute heuristic RUL, and persist prediction to DB."""
+    if not _state.get("ai4i_ready"):
+        raise HTTPException(503, "AI4I models not loaded. Run python run_pipeline_ai4i.py first.")
+
+    row = {
+        "air_temp_k": reading.air_temp_k,
+        "process_temp_k": reading.process_temp_k,
+        "rotational_speed_rpm": reading.rotational_speed_rpm,
+        "torque_nm": reading.torque_nm,
+        "tool_wear_min": reading.tool_wear_min,
+        "temp_diff_k": reading.process_temp_k - reading.air_temp_k,
+        "power_w": reading.torque_nm * reading.rotational_speed_rpm * (2 * np.pi / 60),
+        "wear_torque_interaction": reading.tool_wear_min * reading.torque_nm,
+        "type_H": 1 if reading.type == "H" else 0,
+        "type_L": 1 if reading.type == "L" else 0,
+        "type_M": 1 if reading.type == "M" else 0,
+    }
+
+    clf_features = _state["ai4i_clf_features"]
+    X = pd.DataFrame([{f: row.get(f, 0.0) for f in clf_features}])
+    prob = float(_state["ai4i_clf"].predict_proba(X)[0, 1])
+    status = _health_status(prob)
+
+    iso_features = _state["ai4i_iso_features"]
+    X_iso = pd.DataFrame([{f: row.get(f, 0.0) for f in iso_features}])
+    X_iso_scaled = _state["ai4i_iso_scaler"].transform(X_iso)
+    anomaly_score = float(_state["ai4i_iso"].decision_function(X_iso_scaled)[0])
+    is_anomaly = bool(_state["ai4i_iso"].predict(X_iso_scaled)[0] == -1)
+
+    factors = top_contributing_factors(_state["ai4i_explainer"], X, top_n=4)
+    action = _recommended_action(status, is_anomaly)
+    if is_sample:
+        action = f"[Sample Fleet] {action}"
+    model_name = _state.get("ai4i_clf_name")
+
+    # Unvalidated linear tool-wear heuristic (AI4I has no time-series RUL model)
+    rul_approx = round(max(0.0, 250.0 - reading.tool_wear_min * 1.05), 1)
+    rul_method, rul_unit = _rul_metadata_for_dataset("ai4i")
+
+    pred_id = _persist_prediction(
+        db,
+        machine_id=reading.machine_id,
+        dataset="ai4i",
+        failure_probability=round(prob, 4),
+        health_status=status,
+        is_anomaly=is_anomaly,
+        anomaly_score=round(anomaly_score, 4),
+        estimated_rul_cycles=rul_approx,
+        recommended_action=action,
+        model_name=model_name,
+        shap_factors=factors,
+        input_features=row,
+    )
+
+    return AI4IPredictionResponse(
+        machine_id=reading.machine_id,
+        timestamp=_utcnow_iso(),
+        failure_probability=round(prob, 4),
+        health_status=status,
+        is_anomaly=is_anomaly,
+        anomaly_score=round(anomaly_score, 4),
+        estimated_rul_cycles=rul_approx,
+        rul_method=rul_method,
+        rul_unit=rul_unit,
+        top_contributing_factors=factors,
+        recommended_action=action,
+        model_name=model_name,
+        prediction_id=pred_id,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -387,7 +512,7 @@ def models_info():
 
 
 # ---------------------------------------------------------------------------
-# Prediction endpoints (now DB-connected; response contracts unchanged)
+# Prediction endpoints
 # ---------------------------------------------------------------------------
 @app.post("/predict", response_model=PredictionResponse)
 def predict(reading: SensorReading, db: Session = Depends(get_db)):
@@ -414,6 +539,7 @@ def predict(reading: SensorReading, db: Session = Depends(get_db)):
     factors = top_contributing_factors(_state["explainer"], X, top_n=4)
     action = _recommended_action(status, is_anomaly)
     model_name = _state.get("clf_name")
+    rul_method, rul_unit = _rul_metadata_for_dataset("cmapss")
 
     pred_id = _persist_prediction(
         db,
@@ -432,12 +558,14 @@ def predict(reading: SensorReading, db: Session = Depends(get_db)):
 
     return PredictionResponse(
         machine_id=reading.machine_id,
-        timestamp=datetime.utcnow().isoformat(),
+        timestamp=_utcnow_iso(),
         failure_probability=round(prob, 4),
         health_status=status,
         is_anomaly=is_anomaly,
         anomaly_score=round(anomaly_score, 4),
         estimated_rul_cycles=round(rul, 1),
+        rul_method=rul_method,
+        rul_unit=rul_unit,
         top_contributing_factors=factors,
         recommended_action=action,
         model_name=model_name,
@@ -447,107 +575,50 @@ def predict(reading: SensorReading, db: Session = Depends(get_db)):
 
 @app.post("/predict/ai4i", response_model=AI4IPredictionResponse)
 def predict_ai4i(reading: AI4IReading, db: Session = Depends(get_db)):
-    if not _state.get("ai4i_ready"):
-        raise HTTPException(503, "AI4I models not loaded. Run python run_pipeline_ai4i.py first.")
-
-    row = {
-        "air_temp_k": reading.air_temp_k,
-        "process_temp_k": reading.process_temp_k,
-        "rotational_speed_rpm": reading.rotational_speed_rpm,
-        "torque_nm": reading.torque_nm,
-        "tool_wear_min": reading.tool_wear_min,
-        "temp_diff_k": reading.process_temp_k - reading.air_temp_k,
-        "power_w": reading.torque_nm * reading.rotational_speed_rpm * (2 * np.pi / 60),
-        "wear_torque_interaction": reading.tool_wear_min * reading.torque_nm,
-        "type_H": 1 if reading.type == "H" else 0,
-        "type_L": 1 if reading.type == "L" else 0,
-        "type_M": 1 if reading.type == "M" else 0,
-    }
-
-    clf_features = _state["ai4i_clf_features"]
-    X = pd.DataFrame([{f: row.get(f, 0.0) for f in clf_features}])
-    prob = float(_state["ai4i_clf"].predict_proba(X)[0, 1])
-    status = _health_status(prob)
-
-    iso_features = _state["ai4i_iso_features"]
-    X_iso = pd.DataFrame([{f: row.get(f, 0.0) for f in iso_features}])
-    X_iso_scaled = _state["ai4i_iso_scaler"].transform(X_iso)
-    anomaly_score = float(_state["ai4i_iso"].decision_function(X_iso_scaled)[0])
-    is_anomaly = bool(_state["ai4i_iso"].predict(X_iso_scaled)[0] == -1)
-
-    factors = top_contributing_factors(_state["ai4i_explainer"], X, top_n=4)
-    action = _recommended_action(status, is_anomaly)
-    model_name = _state.get("ai4i_clf_name")
-
-    # RUL approximation for AI4I (no time-series RUL model available)
-    rul_approx = round(max(0.0, 250.0 - reading.tool_wear_min * 1.05), 1)
-
-    pred_id = _persist_prediction(
-        db,
-        machine_id=reading.machine_id,
-        dataset="ai4i",
-        failure_probability=round(prob, 4),
-        health_status=status,
-        is_anomaly=is_anomaly,
-        anomaly_score=round(anomaly_score, 4),
-        estimated_rul_cycles=rul_approx,
-        recommended_action=action,
-        model_name=model_name,
-        shap_factors=factors,
-        input_features=row,
-    )
-
-    return AI4IPredictionResponse(
-        machine_id=reading.machine_id,
-        timestamp=datetime.utcnow().isoformat(),
-        failure_probability=round(prob, 4),
-        health_status=status,
-        is_anomaly=is_anomaly,
-        anomaly_score=round(anomaly_score, 4),
-        estimated_rul_cycles=rul_approx,
-        top_contributing_factors=factors,
-        recommended_action=action,
-        model_name=model_name,
-        prediction_id=pred_id,
-    )
+    return run_ai4i_inference_and_persist(reading, db, is_sample=False)
 
 
 # ---------------------------------------------------------------------------
-# /machines — now DB-backed (no more hardcoded SAMPLE_FLEET)
+# /machines — strictly read-only DB-backed fleet view
 # ---------------------------------------------------------------------------
-SAMPLE_FLEET = [
-    {"machine_id": "M-1024", "air_temp_k": 304.5, "process_temp_k": 313.2,
-     "rotational_speed_rpm": 1280.0, "torque_nm": 68.5, "tool_wear_min": 215.0, "type": "L"},
-    {"machine_id": "M-1031", "air_temp_k": 300.2, "process_temp_k": 310.1,
-     "rotational_speed_rpm": 1420.0, "torque_nm": 52.0, "tool_wear_min": 145.0, "type": "M"},
-    {"machine_id": "M-1007", "air_temp_k": 298.1, "process_temp_k": 308.6,
-     "rotational_speed_rpm": 1551.0, "torque_nm": 42.8, "tool_wear_min": 12.0, "type": "H"},
-    {"machine_id": "M-1042", "air_temp_k": 297.5, "process_temp_k": 307.8,
-     "rotational_speed_rpm": 1605.0, "torque_nm": 38.2, "tool_wear_min": 25.0, "type": "L"},
-]
-
-
 @app.get("/machines")
 def list_machines(db: Session = Depends(get_db)):
-    """Live fleet health.
+    """Read-only fleet health snapshot backed by stored database records.
 
-    If AI4I models are loaded, runs predictions for the sample fleet and
-    persists them. Returns the results (DB-backed).
+    Returns an empty list when no machines have been recorded yet.
+    Use `python -m src.serving.demo_fleet` to initialize sample machines explicitly.
     """
-    if not _state.get("ai4i_ready"):
-        raise HTTPException(503, "AI4I models not loaded.")
-
+    machines, _ = crud.get_machine_list(db, page=1, page_size=100)
     results = []
-    for m in SAMPLE_FLEET:
-        reading = AI4IReading(**m)
-        pred = predict_ai4i(reading, db=db)
-        pred_dict = pred.model_dump() if hasattr(pred, "model_dump") else pred.dict()
-        results.append(pred_dict)
+    for m in machines:
+        latest = crud.get_latest_prediction_for_machine(db, m.machine_id)
+        rul_method, rul_unit = _rul_metadata_for_dataset(m.dataset)
+        status = m.latest_health_status or "HEALTHY"
+        is_anom = bool(m.latest_is_anomaly)
+        results.append({
+            "machine_id": m.machine_id,
+            "dataset": m.dataset,
+            "failure_probability": m.latest_failure_probability,
+            "health_status": status,
+            "is_anomaly": is_anom,
+            "anomaly_score": latest.anomaly_score if latest else None,
+            "estimated_rul_cycles": m.latest_rul_cycles,
+            "rul_method": rul_method,
+            "rul_unit": rul_unit,
+            "top_contributing_factors": (latest.shap_factors or []) if latest else [],
+            "recommended_action": (
+                latest.recommended_action if latest else _recommended_action(status, is_anom)
+            ),
+            "model_name": m.latest_model_name,
+            "prediction_id": latest.id if latest else None,
+            "is_sample": m.machine_id in SAMPLE_MACHINE_IDS,
+            "last_seen_at": _format_utc_iso(m.last_seen_at),
+        })
     return results
 
 
 # ---------------------------------------------------------------------------
-# NEW: Prediction history endpoints
+# Prediction history endpoints
 # ---------------------------------------------------------------------------
 @app.get("/history", response_model=PredictionHistoryPage)
 def get_history(
@@ -562,10 +633,7 @@ def get_history(
     page_size: int = Query(20, ge=1, le=200, description="Items per page"),
     db: Session = Depends(get_db),
 ):
-    """Paginated, filterable prediction history.
-
-    All parameters are optional — omit to get the full history newest-first.
-    """
+    """Paginated, filterable prediction history."""
     records, total = crud.get_prediction_history(
         db,
         machine_id=machine_id,
@@ -607,7 +675,7 @@ def get_machine_history(
 
 
 # ---------------------------------------------------------------------------
-# NEW: DB-backed machine registry endpoints
+# DB-backed machine registry endpoints
 # ---------------------------------------------------------------------------
 @app.get("/machines/db", response_model=MachineListPage)
 def list_machines_db(

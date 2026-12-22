@@ -166,3 +166,15 @@ def get_machine_by_id(db: Session, machine_id: str) -> Optional[Machine]:
     return db.scalars(
         select(Machine).where(Machine.machine_id == machine_id)
     ).first()
+
+
+def get_latest_prediction_for_machine(
+    db: Session, machine_id: str
+) -> Optional[PredictionRecord]:
+    """Return the most recent PredictionRecord for `machine_id`, or None."""
+    return db.scalars(
+        select(PredictionRecord)
+        .where(PredictionRecord.machine_id == machine_id)
+        .order_by(desc(PredictionRecord.predicted_at), desc(PredictionRecord.id))
+        .limit(1)
+    ).first()

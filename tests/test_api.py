@@ -3,16 +3,17 @@
 The database dependency is overridden with an in-memory SQLite session so
 these tests run without any external Postgres server.
 
-Requires models/ to be populated first (run `python run_pipeline.py`);
-model-dependent tests are skipped automatically when models are absent.
+Respects MODEL_DIR and MODEL_DIR_AI4I environment variables so tests never
+need to load unverified original artifacts when runtime_artifacts/ is set.
 
 Run:
     pytest tests/test_api.py -v
 """
 from __future__ import annotations
 
-import sys
 import os
+import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -24,30 +25,26 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
-from src.serving.main import app
 from src.db.session import Base, get_db
+from src.models.artifacts import resolve_model_dir
+from src.serving.demo_fleet import seed_demo_fleet
+from src.serving.main import _state, app, load_models_into_state
 
-MODELS_TRAINED = (
-    Path(__file__).resolve().parents[1] / "models" / "failure_classifier.joblib"
-).exists()
+ACTIVE_MODEL_DIR = resolve_model_dir("models", "MODEL_DIR")
+ACTIVE_MODEL_DIR_AI4I = resolve_model_dir("models_ai4i", "MODEL_DIR_AI4I")
 
-AI4I_MODELS_TRAINED = (
-    Path(__file__).resolve().parents[1] / "models_ai4i" / "failure_classifier.joblib"
-).exists()
+MODELS_TRAINED = (ACTIVE_MODEL_DIR / "failure_classifier.joblib").exists()
+AI4I_MODELS_TRAINED = (ACTIVE_MODEL_DIR_AI4I / "failure_classifier.joblib").exists()
 
 
 # ---------------------------------------------------------------------------
 # DB override: use a fresh in-memory SQLite for every test
 # ---------------------------------------------------------------------------
-
-from sqlalchemy.pool import StaticPool
-from src.db.models import Machine, PredictionRecord
-
 @pytest.fixture(scope="function")
-def db_override():
-    """Create tables in a fresh in-memory SQLite engine and override the
-    FastAPI `get_db` dependency for the duration of the test."""
+def db_session_factory():
+    """Create tables in a fresh in-memory SQLite engine and override `get_db`."""
     engine = create_engine(
         "sqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -64,22 +61,23 @@ def db_override():
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
-    yield
+    yield TestSession
     app.dependency_overrides.clear()
     Base.metadata.drop_all(engine)
     engine.dispose()
 
 
 @pytest.fixture
-def client(db_override):  # db_override injected by pytest fixture system
+def client(db_session_factory):
+    _state.clear()
     with TestClient(app) as c:
         yield c
+    _state.clear()
 
 
 # ---------------------------------------------------------------------------
 # Basic / contract tests (no models needed)
 # ---------------------------------------------------------------------------
-
 def test_health(client):
     resp = client.get("/health")
     assert resp.status_code == 200
@@ -120,31 +118,61 @@ def test_machines_db_empty_initially(client):
     assert body["items"] == []
 
 
+def test_machines_empty_initially_and_read_only(client):
+    """Repeated GET /machines on empty DB must stay empty and write nothing."""
+    for _ in range(3):
+        resp = client.get("/machines")
+        assert resp.status_code == 200
+        assert resp.json() == []
+    assert client.get("/history").json()["total"] == 0
+
+
 def test_machine_db_not_found(client):
     resp = client.get("/machines/db/NONEXISTENT")
     assert resp.status_code == 404
 
 
-def test_models_info_when_models_absent(client):
-    if MODELS_TRAINED:
-        pytest.skip("Models present; this test targets the 503 path")
-    resp = client.get("/models/info")
-    assert resp.status_code == 503
+def test_missing_models_readiness_with_empty_dirs(client, monkeypatch, tmp_path):
+    """Verify /health and 503 behavior when MODEL_DIR/MODEL_DIR_AI4I are empty."""
+    empty_cm = tmp_path / "empty_cm"
+    empty_ai = tmp_path / "empty_ai"
+    empty_cm.mkdir()
+    empty_ai.mkdir()
+    monkeypatch.setenv("MODEL_DIR", str(empty_cm))
+    monkeypatch.setenv("MODEL_DIR_AI4I", str(empty_ai))
+
+    load_models_into_state()
+
+    h = client.get("/health").json()
+    assert h["models_loaded"] is False
+    assert h["ai4i_models_loaded"] is False
+    assert client.get("/models/info").status_code == 503
+    assert client.post("/predict", json={"machine_id": "M1", "features": {}}).status_code == 503
+    assert client.post(
+        "/predict/ai4i",
+        json={
+            "machine_id": "M1",
+            "air_temp_k": 300.0,
+            "process_temp_k": 310.0,
+            "rotational_speed_rpm": 1500.0,
+            "torque_nm": 40.0,
+            "tool_wear_min": 10.0,
+            "type": "M",
+        },
+    ).status_code == 503
 
 
 # ---------------------------------------------------------------------------
 # Model-dependent tests
 # ---------------------------------------------------------------------------
-
-@pytest.mark.skipif(not MODELS_TRAINED, reason="run run_pipeline.py first to train models")
+@pytest.mark.skipif(not MODELS_TRAINED, reason="C-MAPSS models not found in configured MODEL_DIR")
 def test_predict_requires_all_features(client):
     resp = client.post("/predict", json={"machine_id": "M-TEST", "features": {}})
     assert resp.status_code == 422
 
 
-@pytest.mark.skipif(not MODELS_TRAINED, reason="run run_pipeline.py first to train models")
+@pytest.mark.skipif(not MODELS_TRAINED, reason="C-MAPSS models not found in configured MODEL_DIR")
 def test_predict_cmapss_response_shape(client):
-    from src.serving.main import _state
     features = {f: 1.0 for f in _state["clf_features"]}
     resp = client.post("/predict", json={"machine_id": "CMAPSS-TEST", "features": features})
     assert resp.status_code == 200
@@ -152,12 +180,14 @@ def test_predict_cmapss_response_shape(client):
     assert 0.0 <= body["failure_probability"] <= 1.0
     assert body["health_status"] in {"HIGH RISK", "MODERATE RISK", "HEALTHY"}
     assert "estimated_rul_cycles" in body
+    assert body["rul_method"] == "trained_xgb_regressor"
+    assert body["rul_unit"] == "cycles"
     assert "top_contributing_factors" in body
     assert body["model_name"] is not None
     assert body["prediction_id"] is not None
 
 
-@pytest.mark.skipif(not MODELS_TRAINED, reason="run run_pipeline.py first to train models")
+@pytest.mark.skipif(not MODELS_TRAINED, reason="C-MAPSS models not found in configured MODEL_DIR")
 def test_models_info(client):
     resp = client.get("/models/info")
     assert resp.status_code == 200
@@ -166,7 +196,7 @@ def test_models_info(client):
     assert len(body["cmapss"]["classifier_leaderboard"]) == 3
 
 
-@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="run run_pipeline_ai4i.py first")
+@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
 def test_predict_ai4i_response_shape(client):
     resp = client.post("/predict/ai4i", json={
         "machine_id": "TEST-1",
@@ -181,12 +211,13 @@ def test_predict_ai4i_response_shape(client):
     body = resp.json()
     assert 0.0 <= body["failure_probability"] <= 1.0
     assert body["health_status"] in {"HIGH RISK", "MODERATE RISK", "HEALTHY"}
-    # New fields (backward-compatible)
+    assert body["rul_method"] == "tool_wear_linear_heuristic"
+    assert body["rul_unit"] == "unvalidated_heuristic_estimate"
     assert "model_name" in body
     assert "prediction_id" in body
 
 
-@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="run run_pipeline_ai4i.py first")
+@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
 def test_predict_ai4i_persisted_in_history(client):
     """After a prediction, history should contain exactly one record."""
     client.post("/predict/ai4i", json={
@@ -205,11 +236,121 @@ def test_predict_ai4i_persisted_in_history(client):
     item = body["items"][0]
     assert item["machine_id"] == "PERSIST-TEST"
     assert item["dataset"] == "ai4i"
+    assert item["rul_method"] == "tool_wear_linear_heuristic"
+    assert item["rul_unit"] == "unvalidated_heuristic_estimate"
     assert item["shap_factors"] is not None
     assert len(item["shap_factors"]) > 0
 
 
-@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="run run_pipeline_ai4i.py first")
+@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
+def test_machines_read_only_after_prediction(client):
+    """Repeated GET /machines must not create new prediction records."""
+    client.post("/predict/ai4i", json={
+        "machine_id": "RO-TEST-1",
+        "air_temp_k": 299.0,
+        "process_temp_k": 309.0,
+        "rotational_speed_rpm": 1480,
+        "torque_nm": 45.0,
+        "tool_wear_min": 60,
+        "type": "M",
+    })
+    assert client.get("/history").json()["total"] == 1
+
+    for _ in range(3):
+        m_resp = client.get("/machines")
+        assert m_resp.status_code == 200
+        machines = m_resp.json()
+        assert len(machines) == 1
+        assert machines[0]["machine_id"] == "RO-TEST-1"
+        assert machines[0]["is_sample"] is False
+
+    assert client.get("/history").json()["total"] == 1
+
+
+@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
+def test_seed_demo_fleet_is_idempotent(client, db_session_factory):
+    """Seeding twice creates 4 sample machines once and skips on repeat."""
+    db = db_session_factory()
+    try:
+        first = seed_demo_fleet(db)
+        second = seed_demo_fleet(db)
+    finally:
+        db.close()
+
+    assert first == {"created": 4, "skipped": 0}
+    assert second == {"created": 0, "skipped": 4}
+    assert client.get("/history").json()["total"] == 4
+
+    machines = client.get("/machines").json()
+    assert len(machines) == 4
+    assert all(m["is_sample"] is True for m in machines)
+
+
+@pytest.mark.skipif(
+    not (MODELS_TRAINED and AI4I_MODELS_TRAINED),
+    reason="Both model families required",
+)
+def test_rul_methodology_distinction(client):
+    features = {f: 1.0 for f in _state["clf_features"]}
+    cm = client.post("/predict", json={"machine_id": "CM-RUL", "features": features}).json()
+    ai = client.post("/predict/ai4i", json={
+        "machine_id": "AI-RUL",
+        "air_temp_k": 300.0,
+        "process_temp_k": 310.0,
+        "rotational_speed_rpm": 1450.0,
+        "torque_nm": 50.0,
+        "tool_wear_min": 100.0,
+        "type": "M",
+    }).json()
+
+    assert cm["rul_method"] == "trained_xgb_regressor"
+    assert cm["rul_unit"] == "cycles"
+    assert ai["rul_method"] == "tool_wear_linear_heuristic"
+    assert ai["rul_unit"] == "unvalidated_heuristic_estimate"
+
+
+@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
+def test_timestamp_utc_z_consistency(client):
+    pred = client.post("/predict/ai4i", json={
+        "machine_id": "TS-CHECK",
+        "air_temp_k": 298.5,
+        "process_temp_k": 308.5,
+        "rotational_speed_rpm": 1500.0,
+        "torque_nm": 40.0,
+        "tool_wear_min": 20.0,
+        "type": "L",
+    }).json()
+    hist_item = client.get("/history/TS-CHECK").json()["items"][0]
+    mach = client.get("/machines/db/TS-CHECK").json()
+
+    for ts in [pred["timestamp"], hist_item["predicted_at"], mach["first_seen_at"], mach["last_seen_at"]]:
+        assert ts.endswith("Z")
+        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        assert parsed.tzinfo is not None
+
+
+@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
+def test_html_like_machine_id_handled_safely_and_dashboard_escaped(client):
+    xss_id = "<img src=x onerror=alert(1)>"
+    resp = client.post("/predict/ai4i", json={
+        "machine_id": xss_id,
+        "air_temp_k": 299.0,
+        "process_temp_k": 309.0,
+        "rotational_speed_rpm": 1450.0,
+        "torque_nm": 45.0,
+        "tool_wear_min": 50.0,
+        "type": "M",
+    })
+    assert resp.status_code == 200
+    assert resp.json()["machine_id"] == xss_id
+    assert client.get("/machines").json()[0]["machine_id"] == xss_id
+
+    dash_html = (Path(__file__).resolve().parents[1] / "dashboard" / "index.html").read_text(encoding="utf-8")
+    assert "onclick=" not in dash_html
+    assert "escapeHtml(" in dash_html
+
+
+@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
 def test_predict_ai4i_machine_appears_in_db(client):
     """After a prediction, the machine should appear in /machines/db."""
     client.post("/predict/ai4i", json={
@@ -229,7 +370,7 @@ def test_predict_ai4i_machine_appears_in_db(client):
     assert body["latest_health_status"] in {"HIGH RISK", "MODERATE RISK", "HEALTHY"}
 
 
-@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="run run_pipeline_ai4i.py first")
+@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
 def test_history_machine_id_endpoint(client):
     """GET /history/{machine_id} scopes correctly."""
     client.post("/predict/ai4i", json={
@@ -247,6 +388,5 @@ def test_history_machine_id_endpoint(client):
     assert body["total"] == 1
     assert body["items"][0]["machine_id"] == "SCOPED-MACHINE"
 
-    # A different machine should not appear
     resp2 = client.get("/history/OTHER-MACHINE")
     assert resp2.json()["total"] == 0
