@@ -3,14 +3,16 @@ import joblib
 import numpy as np
 import pandas as pd
 from pathlib import Path
+from typing import Optional
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split, GroupShuffleSplit
+from sklearn.model_selection import GroupShuffleSplit
 from sklearn.metrics import precision_score, recall_score, f1_score, roc_auc_score
 import xgboost as xgb
 import lightgbm as lgb
 
+from src.models.artifacts import ensure_writable_model_dir, resolve_model_dir
+
 MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
-MODEL_DIR.mkdir(exist_ok=True)
 
 
 def _split_by_unit(df: pd.DataFrame, target_col: str, feature_cols: list[str], test_size=0.2, seed=42):
@@ -31,7 +33,22 @@ def _eval(name, y_test, preds, probs):
     }
 
 
-def train_and_compare(df: pd.DataFrame, feature_cols: list[str], target_col: str = "failure_within_horizon"):
+def train_and_compare(
+    df: pd.DataFrame,
+    feature_cols: list[str],
+    target_col: str = "failure_within_horizon",
+    model_dir: Optional[Path] = None,
+    allow_overwrite: bool = False,
+):
+    target_dir = ensure_writable_model_dir(
+        Path(model_dir) if model_dir is not None else resolve_model_dir("models", "MODEL_DIR"),
+        allow_overwrite=allow_overwrite,
+        expected_files=[
+            "failure_classifier.joblib",
+            "failure_classifier_features.joblib",
+            "classifier_leaderboard.csv",
+        ],
+    )
     X_train, X_test, y_train, y_test = _split_by_unit(df, target_col, feature_cols)
     results, models = [], {}
 
@@ -65,8 +82,8 @@ def train_and_compare(df: pd.DataFrame, feature_cols: list[str], target_col: str
     best_name = leaderboard.iloc[0]["model"]
     best_model = models[best_name]
 
-    joblib.dump(best_model, MODEL_DIR / "failure_classifier.joblib")
-    joblib.dump(feature_cols, MODEL_DIR / "failure_classifier_features.joblib")
-    leaderboard.to_csv(MODEL_DIR / "classifier_leaderboard.csv", index=False)
+    joblib.dump(best_model, target_dir / "failure_classifier.joblib")
+    joblib.dump(feature_cols, target_dir / "failure_classifier_features.joblib")
+    leaderboard.to_csv(target_dir / "classifier_leaderboard.csv", index=False)
 
     return leaderboard, best_name, models, (X_test, y_test)

@@ -8,8 +8,11 @@ except ImportError:
     _HAS_SHAP = False
 import pandas as pd
 from pathlib import Path
+from typing import Optional
 
-MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
+from src.models.artifacts import resolve_model_dir
+
+MODEL_DIR = resolve_model_dir("models", "MODEL_DIR")
 
 
 class FallbackTreeExplainer:
@@ -30,8 +33,9 @@ class FallbackTreeExplainer:
         return out
 
 
-def build_explainer(model_path: Path = None):
-    model_path = model_path or (MODEL_DIR / "failure_classifier.joblib")
+def build_explainer(model_path: Optional[Path] = None):
+    if model_path is None:
+        model_path = resolve_model_dir("models", "MODEL_DIR") / "failure_classifier.joblib"
     model = joblib.load(model_path)
     if _HAS_SHAP:
         return shap.TreeExplainer(model)

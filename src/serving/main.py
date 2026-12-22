@@ -21,6 +21,7 @@ Run with Postgres (Docker Compose or env var):
   DATABASE_URL=postgresql+psycopg2://pdm:pdm@localhost:5432/pdm \\
     uvicorn src.serving.main:app --reload --port 8000
 """
+import os
 import sys
 from pathlib import Path
 
@@ -38,15 +39,30 @@ from starlette.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.models.artifacts import resolve_model_dir
 from src.models.explain import build_explainer, top_contributing_factors
 from src.db.session import engine, get_db, Base
 from src.db import crud
 
 # ---------------------------------------------------------------------------
-# Model artifact paths
+# Model artifact paths (configurable via MODEL_DIR and MODEL_DIR_AI4I env vars)
 # ---------------------------------------------------------------------------
-MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
-MODEL_DIR_AI4I = Path(__file__).resolve().parents[2] / "models_ai4i"
+MODEL_DIR = resolve_model_dir("models", "MODEL_DIR")
+MODEL_DIR_AI4I = resolve_model_dir("models_ai4i", "MODEL_DIR_AI4I")
+
+
+def _active_model_dir() -> Path:
+    return resolve_model_dir("models", "MODEL_DIR") if "MODEL_DIR" in os.environ else MODEL_DIR
+
+
+def _active_model_dir_ai4i() -> Path:
+    return (
+        resolve_model_dir("models_ai4i", "MODEL_DIR_AI4I")
+        if "MODEL_DIR_AI4I" in os.environ
+        else MODEL_DIR_AI4I
+    )
+
+
 DASHBOARD_PATH = Path(__file__).resolve().parents[2] / "dashboard" / "index.html"
 if not DASHBOARD_PATH.exists():
     DASHBOARD_PATH = Path(__file__).resolve().parents[3] / "pdm-dashboard.html"
@@ -83,27 +99,29 @@ def startup():
     Base.metadata.create_all(bind=engine)
 
     # 2. Load ML artifacts
+    model_dir = _active_model_dir()
+    model_dir_ai4i = _active_model_dir_ai4i()
     try:
-        _state["clf"] = joblib.load(MODEL_DIR / "failure_classifier.joblib")
-        _state["clf_features"] = joblib.load(MODEL_DIR / "failure_classifier_features.joblib")
-        _state["rul_model"] = joblib.load(MODEL_DIR / "rul_regressor.joblib")
-        _state["rul_features"] = joblib.load(MODEL_DIR / "rul_regressor_features.joblib")
-        _state["iso"] = joblib.load(MODEL_DIR / "anomaly_detector.joblib")
-        _state["iso_scaler"] = joblib.load(MODEL_DIR / "anomaly_scaler.joblib")
-        _state["iso_features"] = joblib.load(MODEL_DIR / "anomaly_features.joblib")
-        _state["explainer"] = build_explainer()
+        _state["clf"] = joblib.load(model_dir / "failure_classifier.joblib")
+        _state["clf_features"] = joblib.load(model_dir / "failure_classifier_features.joblib")
+        _state["rul_model"] = joblib.load(model_dir / "rul_regressor.joblib")
+        _state["rul_features"] = joblib.load(model_dir / "rul_regressor_features.joblib")
+        _state["iso"] = joblib.load(model_dir / "anomaly_detector.joblib")
+        _state["iso_scaler"] = joblib.load(model_dir / "anomaly_scaler.joblib")
+        _state["iso_features"] = joblib.load(model_dir / "anomaly_features.joblib")
+        _state["explainer"] = build_explainer(model_dir / "failure_classifier.joblib")
         _state["clf_name"] = type(_state["clf"]).__name__
         _state["ready"] = True
     except FileNotFoundError:
         _state["ready"] = False
 
     try:
-        _state["ai4i_clf"] = joblib.load(MODEL_DIR_AI4I / "failure_classifier.joblib")
-        _state["ai4i_clf_features"] = joblib.load(MODEL_DIR_AI4I / "failure_classifier_features.joblib")
-        _state["ai4i_iso"] = joblib.load(MODEL_DIR_AI4I / "anomaly_detector.joblib")
-        _state["ai4i_iso_scaler"] = joblib.load(MODEL_DIR_AI4I / "anomaly_scaler.joblib")
-        _state["ai4i_iso_features"] = joblib.load(MODEL_DIR_AI4I / "anomaly_features.joblib")
-        _state["ai4i_explainer"] = build_explainer(MODEL_DIR_AI4I / "failure_classifier.joblib")
+        _state["ai4i_clf"] = joblib.load(model_dir_ai4i / "failure_classifier.joblib")
+        _state["ai4i_clf_features"] = joblib.load(model_dir_ai4i / "failure_classifier_features.joblib")
+        _state["ai4i_iso"] = joblib.load(model_dir_ai4i / "anomaly_detector.joblib")
+        _state["ai4i_iso_scaler"] = joblib.load(model_dir_ai4i / "anomaly_scaler.joblib")
+        _state["ai4i_iso_features"] = joblib.load(model_dir_ai4i / "anomaly_features.joblib")
+        _state["ai4i_explainer"] = build_explainer(model_dir_ai4i / "failure_classifier.joblib")
         _state["ai4i_clf_name"] = type(_state["ai4i_clf"]).__name__
         _state["ai4i_ready"] = True
     except FileNotFoundError:
@@ -335,7 +353,9 @@ def health():
 def models_info():
     if not _state.get("ready"):
         raise HTTPException(503, "Models not loaded. Run the training pipeline first.")
-    leaderboard_path = MODEL_DIR / "classifier_leaderboard.csv"
+    model_dir = _active_model_dir()
+    model_dir_ai4i = _active_model_dir_ai4i()
+    leaderboard_path = model_dir / "classifier_leaderboard.csv"
     leaderboard = (
         pd.read_csv(leaderboard_path).to_dict(orient="records")
         if leaderboard_path.exists()
@@ -344,7 +364,7 @@ def models_info():
 
     ai4i_leaderboard: list = []
     if _state.get("ai4i_ready"):
-        ai4i_path = MODEL_DIR_AI4I / "classifier_leaderboard.csv"
+        ai4i_path = model_dir_ai4i / "classifier_leaderboard.csv"
         if ai4i_path.exists():
             ai4i_leaderboard = pd.read_csv(ai4i_path).to_dict(orient="records")
 

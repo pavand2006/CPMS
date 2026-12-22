@@ -32,6 +32,9 @@ htmlcov/
 *.db-shm
 *.db-journal
 
+# Isolated runtime artifacts & generated models
+runtime_artifacts/
+
 # Raw datasets (excluded temporarily pending provenance/licensing verification)
 data/raw/
 data/raw_ai4i/

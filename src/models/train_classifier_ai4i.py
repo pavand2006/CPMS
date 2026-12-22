@@ -7,14 +7,16 @@ split is correct — no need for GroupShuffleSplit.
 import joblib
 import pandas as pd
 from pathlib import Path
+from typing import Optional
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import precision_score, recall_score, f1_score, roc_auc_score
 import xgboost as xgb
 import lightgbm as lgb
 
+from src.models.artifacts import ensure_writable_model_dir, resolve_model_dir
+
 MODEL_DIR = Path(__file__).resolve().parents[2] / "models_ai4i"
-MODEL_DIR.mkdir(exist_ok=True)
 
 
 def _eval(name, y_test, preds, probs):
@@ -27,7 +29,22 @@ def _eval(name, y_test, preds, probs):
     }
 
 
-def train_and_compare(df: pd.DataFrame, feature_cols: list[str], target_col: str = "machine_failure"):
+def train_and_compare(
+    df: pd.DataFrame,
+    feature_cols: list[str],
+    target_col: str = "machine_failure",
+    model_dir: Optional[Path] = None,
+    allow_overwrite: bool = False,
+):
+    target_dir = ensure_writable_model_dir(
+        Path(model_dir) if model_dir is not None else resolve_model_dir("models_ai4i", "MODEL_DIR_AI4I"),
+        allow_overwrite=allow_overwrite,
+        expected_files=[
+            "failure_classifier.joblib",
+            "failure_classifier_features.joblib",
+            "classifier_leaderboard.csv",
+        ],
+    )
     X = df[feature_cols]
     y = df[target_col]
     X_train, X_test, y_train, y_test = train_test_split(
@@ -67,8 +84,8 @@ def train_and_compare(df: pd.DataFrame, feature_cols: list[str], target_col: str
     best_name = leaderboard.iloc[0]["model"]
     best_model = models[best_name]
 
-    joblib.dump(best_model, MODEL_DIR / "failure_classifier.joblib")
-    joblib.dump(feature_cols, MODEL_DIR / "failure_classifier_features.joblib")
-    leaderboard.to_csv(MODEL_DIR / "classifier_leaderboard.csv", index=False)
+    joblib.dump(best_model, target_dir / "failure_classifier.joblib")
+    joblib.dump(feature_cols, target_dir / "failure_classifier_features.joblib")
+    leaderboard.to_csv(target_dir / "classifier_leaderboard.csv", index=False)
 
     return leaderboard, best_name, models, (X_test, y_test)
