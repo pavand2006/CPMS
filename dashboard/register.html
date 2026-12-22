@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Create Account — CPMS</title>
+<style>
+  :root {
+    --bg: #16181C;
+    --panel: #1E2126;
+    --panel-raised: #262A31;
+    --border: #33383F;
+    --text: #E7E9EC;
+    --text-dim: #8A929C;
+    --risk-high: #E5484D;
+    --risk-high-bg: rgba(229, 72, 77, 0.12);
+    --accent: #5B9DF9;
+    --sans: -apple-system, "Segoe UI", Inter, Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .auth-card {
+    width: 100%;
+    max-width: 440px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 28px;
+  }
+  .brand { font-size: 18px; font-weight: 600; margin-bottom: 4px; }
+  .subtitle { font-size: 12.5px; color: var(--text-dim); margin-bottom: 22px; }
+  .form-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+  label { font-size: 12px; color: var(--text-dim); }
+  .hint { font-size: 11px; color: var(--text-dim); }
+  input[type="email"], input[type="password"], input[type="text"] {
+    width: 100%;
+    background: var(--panel-raised);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 10px 12px;
+    border-radius: 6px;
+    font-size: 13.5px;
+    outline: none;
+  }
+  input:focus { border-color: var(--accent); }
+  .pw-wrap { position: relative; display: flex; align-items: center; }
+  .pw-wrap input { padding-right: 64px; }
+  .pw-toggle {
+    position: absolute;
+    right: 8px;
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .pw-toggle:hover { color: var(--text); border-color: var(--accent); }
+  .btn-primary {
+    width: 100%;
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 10px 16px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    margin-top: 6px;
+  }
+  .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+  .err-box {
+    display: none;
+    background: var(--risk-high-bg);
+    color: var(--risk-high);
+    border: 1px solid rgba(229, 72, 77, 0.35);
+    border-radius: 6px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    margin-bottom: 14px;
+  }
+  .footer-link {
+    margin-top: 18px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+  .footer-link a { color: var(--accent); text-decoration: none; }
+  .footer-link a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<main class="auth-card">
+  <h1 class="brand">Create Organization Workspace</h1>
+  <p class="subtitle">Register your account and initialize an isolated organization</p>
+
+  <div class="err-box" id="errBox" role="alert"></div>
+
+  <form id="registerForm" novalidate>
+    <div class="form-group">
+      <label for="fullName">Full Name</label>
+      <input type="text" id="fullName" name="full_name" autocomplete="name" required>
+    </div>
+    <div class="form-group">
+      <label for="orgName">Organization Name</label>
+      <input type="text" id="orgName" name="organization_name" required>
+    </div>
+    <div class="form-group">
+      <label for="email">Work Email</label>
+      <input type="email" id="email" name="email" autocomplete="email" required>
+    </div>
+    <div class="form-group">
+      <label for="password">Passphrase / Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="password" name="password" autocomplete="new-password" required>
+        <button type="button" class="pw-toggle" id="togglePw" aria-label="Show password">Show</button>
+      </div>
+      <span class="hint">Minimum 15 characters (spaces and passphrases encouraged).</span>
+    </div>
+    <button type="submit" class="btn-primary" id="submitBtn">Create Account</button>
+  </form>
+
+  <div class="footer-link">
+    Already registered? <a href="/login">Sign in</a>
+  </div>
+</main>
+
+<script>
+const toggleBtn = document.getElementById("togglePw");
+const pwInput = document.getElementById("password");
+toggleBtn.addEventListener("click", () => {
+  const show = pwInput.type === "password";
+  pwInput.type = show ? "text" : "password";
+  toggleBtn.textContent = show ? "Hide" : "Show";
+  toggleBtn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+});
+
+document.getElementById("registerForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errBox = document.getElementById("errBox");
+  const btn = document.getElementById("submitBtn");
+  errBox.style.display = "none";
+  errBox.textContent = "";
+
+  const full_name = document.getElementById("fullName").value.trim();
+  const organization_name = document.getElementById("orgName").value.trim();
+  const email = document.getElementById("email").value.trim();
+  const password = pwInput.value;
+
+  if (password.length < 15) {
+    errBox.textContent = "Password must be at least 15 characters long.";
+    errBox.style.display = "block";
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = "Creating workspace...";
+  try {
+    const res = await fetch("/auth/register", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name, organization_name, email, password }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const msg = Array.isArray(data.detail)
+        ? data.detail.map(d => d.msg).join("; ")
+        : (data.detail || `Registration failed (${res.status})`);
+      throw new Error(msg);
+    }
+    window.location.assign("/dashboard");
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.style.display = "block";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Create Account";
+  }
+});
+</script>
+</body>
+</html>

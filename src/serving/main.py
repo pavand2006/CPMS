@@ -28,12 +28,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
-from starlette.responses import FileResponse
+from starlette.responses import FileResponse, RedirectResponse
 
+from src.auth.deps import (
+    SESSION_COOKIE_NAME,
+    AuthContext,
+    get_allowed_origins,
+    require_auth,
+    require_csrf,
+    require_roles,
+    resolve_auth_context,
+)
+from src.auth.routes import router as auth_router
 from src.db import crud
 from src.db.session import Base, engine, get_db
 from src.models.artifacts import resolve_model_dir
@@ -67,7 +77,10 @@ def _active_model_dir_ai4i() -> Path:
     )
 
 
-DASHBOARD_PATH = Path(__file__).resolve().parents[2] / "dashboard" / "index.html"
+DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
+DASHBOARD_PATH = DASHBOARD_DIR / "index.html"
+LOGIN_PATH = DASHBOARD_DIR / "login.html"
+REGISTER_PATH = DASHBOARD_DIR / "register.html"
 if not DASHBOARD_PATH.exists():
     DASHBOARD_PATH = Path(__file__).resolve().parents[3] / "pdm-dashboard.html"
 
@@ -149,6 +162,8 @@ async def lifespan(_app: FastAPI):
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
+_IS_PRODUCTION = os.environ.get("ENVIRONMENT", "development").strip().lower() == "production"
+
 app = FastAPI(
     title="Predictive Maintenance API",
     description=(
@@ -157,13 +172,19 @@ app = FastAPI(
     ),
     version="2.1.0",
     lifespan=lifespan,
+    docs_url=None if _IS_PRODUCTION else "/docs",
+    redoc_url=None if _IS_PRODUCTION else "/redoc",
+    openapi_url=None if _IS_PRODUCTION else "/openapi.json",
 )
+_allowed_origins = get_allowed_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_allowed_origins,
+    allow_credentials=bool(_allowed_origins),
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-CSRF-Token"],
 )
+app.include_router(auth_router)
 
 
 # ---------------------------------------------------------------------------
@@ -495,9 +516,28 @@ def run_ai4i_inference_and_persist(
 # ---------------------------------------------------------------------------
 # Static / utility routes
 # ---------------------------------------------------------------------------
+@app.get("/login")
+def get_login_page():
+    if LOGIN_PATH.exists():
+        return FileResponse(LOGIN_PATH, media_type="text/html")
+    raise HTTPException(404, "Login page not found.")
+
+
+@app.get("/register")
+def get_register_page():
+    if REGISTER_PATH.exists():
+        return FileResponse(REGISTER_PATH, media_type="text/html")
+    raise HTTPException(404, "Registration page not found.")
+
+
 @app.get("/")
 @app.get("/dashboard")
-def get_dashboard():
+def get_dashboard(
+    db: Session = Depends(get_db),
+    cpms_session: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
+):
+    if resolve_auth_context(db, cpms_session) is None:
+        return RedirectResponse(url="/login", status_code=302)
     if DASHBOARD_PATH.exists():
         return FileResponse(DASHBOARD_PATH, media_type="text/html")
     return {"message": "Predictive Maintenance API", "docs": "/docs"}
@@ -509,17 +549,11 @@ def health():
         "status": "ok",
         "models_loaded": _state.get("ready", False),
         "ai4i_models_loaded": _state.get("ai4i_ready", False),
-        "cmapss_model_version": _state.get("cmapss_version"),
-        "ai4i_model_version": _state.get("ai4i_version"),
-        "artifact_integrity": {
-            "cmapss": _state.get("cmapss_integrity", {}).get("verified", False),
-            "ai4i": _state.get("ai4i_integrity", {}).get("verified", False),
-        },
     }
 
 
 @app.get("/models/info")
-def models_info():
+def models_info(_ctx: AuthContext = Depends(require_auth)):
     if not _state.get("ready"):
         raise HTTPException(503, "Models not loaded. Run the training pipeline first.")
     model_dir = _active_model_dir()
@@ -581,10 +615,15 @@ def models_info():
 
 
 # ---------------------------------------------------------------------------
-# Prediction endpoints
+# Prediction endpoints (internal functions preserved; HTTP routes fail closed until Stage 06C)
 # ---------------------------------------------------------------------------
-@app.post("/predict", response_model=PredictionResponse)
-def predict(reading: SensorReading, db: Session = Depends(get_db)):
+_STAGE06C_UNAVAILABLE_DETAIL = (
+    "Operational machine and prediction routes are temporarily unavailable "
+    "until Stage 06C implements organization-scoped tenant isolation."
+)
+
+
+def run_cmapss_inference_and_persist(reading: SensorReading, db: Session) -> PredictionResponse:
     if not _state.get("ready"):
         raise HTTPException(503, "Models not loaded. Run python run_pipeline.py first.")
 
@@ -650,56 +689,40 @@ def predict(reading: SensorReading, db: Session = Depends(get_db)):
     )
 
 
+@app.post("/predict", response_model=PredictionResponse)
+def predict(
+    reading: SensorReading,
+    _csrf_ctx: AuthContext = Depends(require_csrf),
+    _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
+    db: Session = Depends(get_db),
+):
+    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
+
+
 @app.post("/predict/ai4i", response_model=AI4IPredictionResponse)
-def predict_ai4i(reading: AI4IReading, db: Session = Depends(get_db)):
-    return run_ai4i_inference_and_persist(reading, db, is_sample=False)
+def predict_ai4i(
+    reading: AI4IReading,
+    _csrf_ctx: AuthContext = Depends(require_csrf),
+    _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
+    db: Session = Depends(get_db),
+):
+    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
 
 
 # ---------------------------------------------------------------------------
-# /machines — strictly read-only DB-backed fleet view
+# /machines — protected & fail-closed until Stage 06C organization isolation
 # ---------------------------------------------------------------------------
 @app.get("/machines")
-def list_machines(db: Session = Depends(get_db)):
-    """Read-only fleet health snapshot backed by stored database records."""
-    machines, _ = crud.get_machine_list(db, page=1, page_size=100)
-    results = []
-    for m in machines:
-        latest = crud.get_latest_prediction_for_machine(db, m.machine_id)
-        rul_method, rul_unit = _rul_metadata_for_dataset(m.dataset)
-        status = m.latest_health_status or "HEALTHY"
-        is_anom = bool(m.latest_is_anomaly)
-        prob = m.latest_failure_probability
-        thr = (
-            float(_state.get("cmapss_threshold", 0.5))
-            if m.dataset == "cmapss"
-            else float(_state.get("ai4i_threshold", 0.5))
-        )
-        results.append({
-            "machine_id": m.machine_id,
-            "dataset": m.dataset,
-            "failure_probability": prob,
-            "classification_threshold": thr,
-            "predicted_failure": bool(prob is not None and prob >= thr),
-            "health_status": status,
-            "is_anomaly": is_anom,
-            "anomaly_score": latest.anomaly_score if latest else None,
-            "estimated_rul_cycles": m.latest_rul_cycles,
-            "rul_method": rul_method,
-            "rul_unit": rul_unit,
-            "top_contributing_factors": (latest.shap_factors or []) if latest else [],
-            "recommended_action": (
-                latest.recommended_action if latest else _recommended_action(status, is_anom)
-            ),
-            "model_name": m.latest_model_name,
-            "prediction_id": latest.id if latest else None,
-            "is_sample": m.machine_id in SAMPLE_MACHINE_IDS,
-            "last_seen_at": _format_utc_iso(m.last_seen_at),
-        })
-    return results
+def list_machines(
+    _ctx: AuthContext = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Protected fleet endpoint; fails closed until Stage 06C tenant isolation."""
+    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
 
 
 # ---------------------------------------------------------------------------
-# Prediction history endpoints
+# Prediction history endpoints (protected & fail-closed until Stage 06C)
 # ---------------------------------------------------------------------------
 @app.get("/history", response_model=PredictionHistoryPage)
 def get_history(
@@ -712,24 +735,10 @@ def get_history(
     since_hours: Optional[int] = Query(None, ge=1, description="Only predictions in the last N hours"),
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(20, ge=1, le=200, description="Items per page"),
+    _ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    records, total = crud.get_prediction_history(
-        db,
-        machine_id=machine_id,
-        dataset=dataset,
-        health_status=health_status,
-        is_anomaly=is_anomaly,
-        since_hours=since_hours,
-        page=page,
-        page_size=page_size,
-    )
-    return PredictionHistoryPage(
-        total=total,
-        page=page,
-        page_size=page_size,
-        items=[_record_to_item(r) for r in records],
-    )
+    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
 
 
 @app.get("/history/{machine_id}", response_model=PredictionHistoryPage)
@@ -737,24 +746,14 @@ def get_machine_history(
     machine_id: str,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
+    _ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    records, total = crud.get_prediction_history(
-        db,
-        machine_id=machine_id,
-        page=page,
-        page_size=page_size,
-    )
-    return PredictionHistoryPage(
-        total=total,
-        page=page,
-        page_size=page_size,
-        items=[_record_to_item(r) for r in records],
-    )
+    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
 
 
 # ---------------------------------------------------------------------------
-# DB-backed machine registry endpoints
+# DB-backed machine registry endpoints (protected & fail-closed until Stage 06C)
 # ---------------------------------------------------------------------------
 @app.get("/machines/db", response_model=MachineListPage)
 def list_machines_db(
@@ -762,26 +761,16 @@ def list_machines_db(
     dataset: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
+    _ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    machines, total = crud.get_machine_list(
-        db,
-        health_status=health_status,
-        dataset=dataset,
-        page=page,
-        page_size=page_size,
-    )
-    return MachineListPage(
-        total=total,
-        page=page,
-        page_size=page_size,
-        items=[_machine_to_record(m) for m in machines],
-    )
+    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
 
 
 @app.get("/machines/db/{machine_id}", response_model=MachineRecord)
-def get_machine_db(machine_id: str, db: Session = Depends(get_db)):
-    machine = crud.get_machine_by_id(db, machine_id)
-    if not machine:
-        raise HTTPException(404, f"Machine '{machine_id}' not found in the database.")
-    return _machine_to_record(machine)
+def get_machine_db(
+    machine_id: str,
+    _ctx: AuthContext = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)

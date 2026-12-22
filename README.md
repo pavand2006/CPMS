@@ -142,6 +142,15 @@ python run_stage05b.py
   ```
 - **Known Docker Deployment Blocker:** `Dockerfile` currently copies the unverified original `models/` and `models_ai4i/` directories rather than the promoted Stage 05B bundles; update container build/model sync before cloud deployment.
 
+### Authentication & Session Security (Stage 06B)
+- **Architecture:** Server-side opaque sessions (`cpms_session` `HttpOnly`, `SameSite=Lax` cookie storing SHA-256 `token_hash` in `authentication_sessions`), **Argon2id** password hashing (`15–128` char passphrases), session-bound `X-CSRF-Token` validation, and strict same-origin / `ALLOWED_ORIGINS` checks.
+- **Session Lifetimes:** `12 hours` default, `7 days` with `remember_me=True` (enforced server-side, never stored in `localStorage`/`sessionStorage`).
+- **Rate Limiting:** Single-process in-memory sliding-window limits on `/auth/login` and `/auth/register` (dev-only; multi-instance production requires a shared store such as Redis).
+- **Known Limitations:**
+  - Email ownership verification is not yet implemented on `/auth/register`.
+  - Operational `/machines`, `/history*`, and `/predict*` HTTP routes currently fail closed (`503`) to prevent unscoped legacy data exposure until Stage 06C implements organization-scoped isolation and RBAC.
+- **Migration Rollback:** `alembic downgrade 7a3cefff20b1` (or restore SQLite backup from `runtime_artifacts/backups/`).
+
 ### Dependency Management & Model Compatibility
 - **`requirements.txt`** pins all direct dependencies; **`constraints.txt`** records the resolved transitive dependency tree (`Python 3.11.18`, macOS `arm64`).
 - **Model Artifact Compatibility:** `.joblib` artifacts are sensitive to `scikit-learn`, `xgboost`, and `numpy` versions. Always retrain or verify artifacts against `training_metadata.json` when upgrading ML dependencies.

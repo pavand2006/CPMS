@@ -44,6 +44,18 @@
   .sidebar-header { padding: 20px 18px 14px; border-bottom: 1px solid var(--border); }
   .sidebar-header h1 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
   .sidebar-header p { font-size: 12px; color: var(--text-dim); margin-top: 3px; }
+  .user-bar {
+    padding: 12px 18px; border-bottom: 1px solid var(--border);
+    background: var(--panel); display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  .user-bar .u-meta { min-width: 0; }
+  .user-bar .u-name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .user-bar .u-org { font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .btn-logout {
+    background: var(--panel-raised); border: 1px solid var(--border); color: var(--text-dim);
+    padding: 5px 10px; border-radius: 5px; font-size: 11.5px; cursor: pointer; flex-shrink: 0;
+  }
+  .btn-logout:hover { color: var(--text); border-color: var(--accent); }
   .fleet-stats { display: flex; gap: 8px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
   .stat { flex: 1; min-width: 0; background: var(--panel-raised); border-radius: 6px; padding: 8px 10px; }
   .stat .n { font-family: var(--mono); font-size: 18px; font-weight: 600; line-height: 1.1; }
@@ -240,6 +252,13 @@
       <h1>Fleet Health</h1>
       <p>Predictive Maintenance — Model Serving</p>
     </div>
+    <div class="user-bar" id="userBar">
+      <div class="u-meta">
+        <div class="u-name" id="userName">Loading session...</div>
+        <div class="u-org" id="userOrg"></div>
+      </div>
+      <button type="button" class="btn-logout" id="logoutBtn">Sign out</button>
+    </div>
     <div class="fleet-stats" id="fleetStats"></div>
     <div class="machine-list" id="machineList"></div>
   </aside>
@@ -253,6 +272,29 @@ const API_BASE = window.PDM_API_BASE ?? (window.location.protocol === "file:" ? 
 let fleet = [];
 let activeId = null;
 let historyFilterMachine = null;
+let currentAuth = null;
+
+function authHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (currentAuth && currentAuth.csrf_token) {
+    headers["X-CSRF-Token"] = currentAuth.csrf_token;
+  }
+  return headers;
+}
+
+async function logoutSession() {
+  try {
+    await fetch(`${API_BASE}/auth/logout`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+    });
+  } finally {
+    window.location.assign("/login");
+  }
+}
+
+document.getElementById("logoutBtn").addEventListener("click", logoutSession);
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -650,7 +692,7 @@ async function loadHistory() {
     : `${API_BASE}/history?page=1&page_size=10`;
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { credentials: "same-origin" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const items = data.items || [];
@@ -728,7 +770,7 @@ async function loadModelMetrics() {
   if (!container) return;
 
   try {
-    const res = await fetch(`${API_BASE}/models/info`);
+    const res = await fetch(`${API_BASE}/models/info`, { credentials: "same-origin" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
 
@@ -824,13 +866,19 @@ async function triggerLivePrediction() {
   try {
     const res = await fetch(`${API_BASE}/predict/ai4i`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     const latency = (performance.now() - t0).toFixed(1);
 
+    if (res.status === 401) {
+      window.location.assign("/login");
+      return;
+    }
     if (!res.ok) {
-      throw new Error(`API error ${res.status}: ${await res.text()}`);
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.detail || `API error ${res.status}`);
     }
 
     const data = await res.json();
@@ -862,10 +910,53 @@ async function triggerLivePrediction() {
 
 async function tryLoadLive() {
   try {
+    const meRes = await fetch(`${API_BASE}/auth/me`, {
+      credentials: "same-origin",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (meRes.status === 401) {
+      window.location.assign("/login");
+      return;
+    }
+    if (!meRes.ok) throw new Error(`Auth check failed (${meRes.status})`);
+    currentAuth = await meRes.json();
+    document.getElementById("userName").textContent = currentAuth.full_name;
+    document.getElementById("userOrg").textContent =
+      `${currentAuth.active_organization.name} (${currentAuth.current_role})`;
+
     const health = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(3000) });
     if (!health.ok) throw new Error("API health check failed");
 
-    const mRes = await fetch(`${API_BASE}/machines`, { signal: AbortSignal.timeout(4000) });
+    const mRes = await fetch(`${API_BASE}/machines`, {
+      credentials: "same-origin",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (mRes.status === 401) {
+      window.location.assign("/login");
+      return;
+    }
+    if (mRes.status === 503) {
+      const info = await mRes.json().catch(() => ({}));
+      fleet = [];
+      activeId = null;
+      renderSidebar();
+      const mainEl = document.getElementById("main");
+      mainEl.innerHTML = `
+        <div class="empty-state">
+          <h2>Workspace Isolation Pending (Stage 06C)</h2>
+          <p>${escapeHtml(info.detail || "Operational fleet and prediction routes are temporarily unavailable pending organization isolation.")}</p>
+        </div>
+        <div class="section" id="metricsSection">
+          <h2>
+            <span>Model Validation Metrics (Baseline Split)</span>
+            <span style="font-size:11px; font-weight:400; color:var(--text-dim);">GET ${escapeHtml(API_BASE || window.location.origin)}/models/info</span>
+          </h2>
+          <div id="metricsContent"><div style="color:var(--text-dim); font-size:12px;">Loading model validation benchmarks...</div></div>
+        </div>
+      `;
+      loadModelMetrics();
+      return;
+    }
     if (!mRes.ok) throw new Error(`HTTP ${mRes.status} from /machines`);
     const data = await mRes.json();
     fleet = Array.isArray(data) ? data : [];
