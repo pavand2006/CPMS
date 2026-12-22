@@ -1,0 +1,270 @@
+# Cloud-Native Predictive Maintenance Platform
+
+An enterprise-grade, cloud-native predictive maintenance (PdM) platform designed to predict industrial equipment failures before they happen. Combines multi-model machine learning (failure classification, remaining useful life regression, and anomaly detection) with SHAP explainability, an asynchronous FastAPI serving layer, database-backed audit logging (SQLAlchemy + Alembic), and an interactive real-time monitoring dashboard.
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart TD
+    subgraph Data & Feature Engineering
+        A1[NASA C-MAPSS FD001] --> B1[Rolling Stats, Trend Slopes, Deltas]
+        A2[AI4I 2020 Dataset] --> B2[Power, Temp Diff, Wear*Torque Interactions]
+    end
+
+    subgraph Model Training & Explainability
+        B1 & B2 --> C1[Classifier Comparison: RF / XGBoost / LightGBM]
+        B1 --> C2[RUL Regressor: XGBoost / ExtraTrees]
+        B1 & B2 --> C3[Anomaly Detection: Isolation Forest]
+        C1 --> C4[SHAP TreeExplainer]
+    end
+
+    subgraph Serving & Storage Layer
+        C1 & C2 & C3 & C4 --> D1[FastAPI REST API :8000]
+        D1 <--> D2[(Database: SQLite / PostgreSQL)]
+        D2 <--> D3[Alembic Migrations]
+    end
+
+    subgraph Presentation & Client Layer
+        D1 <--> E1[Live Monitoring Dashboard :8000/dashboard]
+        D1 <--> E2[OpenAPI Swagger Docs :8000/docs]
+        D1 -.-> E3[CloudWatch Metrics / AWS Scaffolding]
+    end
+```
+
+---
+
+## Implemented Components & Runnable Status
+
+| Component | Status | Details |
+|---|---|---|
+| **Data Loaders & Features** | **Runnable** | Real C-MAPSS FD001 + AI4I 2020 loaders, domain physical feature engineering, synthetic C-MAPSS fallback generator. |
+| **Model Pipelines** | **Runnable** | Stratified training for AI4I; engine-grouped honest split for C-MAPSS. Evaluates Random Forest, XGBoost, and LightGBM. |
+| **RUL Estimation & Anomalies** | **Runnable** | XGBoost RUL regressor capped at 130 cycles; Isolation Forest unsupervised anomaly detector with scaled scores. |
+| **SHAP Explainability** | **Runnable** | Real-time TreeExplainer ranking the top 4 contributing failure factors with impact directions. |
+| **Serving API** | **Runnable** | FastAPI app with live inference (`/predict`, `/predict/ai4i`), fleet status (`/machines`), and metadata (`/models/info`). |
+| **Database & Audit History** | **Runnable** | SQLAlchemy ORM models (`Machine`, `PredictionRecord`), Alembic migrations, paginated history (`/history`), and SQLite/Postgres support. |
+| **Monitoring Dashboard** | **Runnable** | Real-time dark-mode UI with live fleet status, active alerts feed, live sensor inference, audit history log, and model benchmarks. |
+| **Automated Test Suite** | **Runnable** | 35 passing tests across API contracts, database CRUD operations, cascades, and S3-mocked model promotion logic. |
+| **AWS Cloud Scaffolding** | **Reference Code** | CloudFormation (ECS Fargate, ALB, EventBridge), Lambda weekly retrain handler, and CI/CD workflows ready for AWS deployment. |
+
+---
+
+## Machine Learning Benchmarks
+
+### 1. NASA C-MAPSS (FD001 — 100 Turbofan Engines, 20,631 Cycles)
+- **Target**: Engine failure within 30 operational cycles.
+- **Split**: Engine-unit grouped split (prevents cycle leakage across train/test).
+
+| Model | Precision | Recall | F1 Score | ROC-AUC |
+|---|---|---|---|---|
+| **Random Forest (Best)** | **0.921** | **0.939** | **0.930** | **0.997** |
+| **XGBoost** | 0.930 | 0.924 | 0.927 | 0.996 |
+| **LightGBM** | 0.921 | 0.924 | 0.923 | 0.996 |
+
+- **RUL Regressor**: MAE = **8.4 cycles**, R² = **0.92** on held-out engines.
+
+### 2. AI4I 2020 (10,000 Industrial Milling Machine Instances, 3.4% Failure Rate)
+- **Target**: Machine failure flag across multiple failure modes (TWF, HDF, PWF, OSF, RNF).
+- **Split**: Stratified train/test split.
+
+| Model | Precision | Recall | F1 Score | ROC-AUC |
+|---|---|---|---|---|
+| **Random Forest (Best)** | **0.964** | **0.794** | **0.871** | **0.985** |
+| **XGBoost** | 0.812 | 0.824 | 0.818 | 0.985 |
+| **LightGBM** | 0.744 | 0.853 | 0.795 | 0.981 |
+
+---
+
+## Quickstart & Local Execution
+
+### Prerequisites
+- Python 3.9+ (or virtual environment in `../.venv`)
+- (Optional) Docker & Docker Compose
+
+### Native Setup (macOS / Linux)
+
+```bash
+# 1. Navigate to the project root
+cd pdm-platform
+
+# 2. Activate virtual environment
+source ../.venv/bin/activate
+pip install -r requirements.txt
+
+# 3. (Optional) Run the training pipelines to regenerate model artifacts
+python run_pipeline.py          # NASA C-MAPSS: Classifier + RUL Regressor + Isolation Forest
+python run_pipeline_ai4i.py     # AI4I 2020: Classifier + Isolation Forest
+
+# 4. Apply database migrations (SQLite by default)
+alembic upgrade head
+
+# 5. Start the API server and integrated dashboard
+uvicorn src.serving.main:app --host 127.0.0.1 --port 8000
+```
+
+Once started:
+- **Web Dashboard**: [http://127.0.0.1:8000/](http://127.0.0.1:8000/) or [http://127.0.0.1:8000/dashboard](http://127.0.0.1:8000/dashboard)
+- **Interactive OpenAPI Docs**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
+- **Health Check**: [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health)
+
+---
+
+### Docker Compose Setup (PostgreSQL + API + Dashboard)
+
+When Docker Desktop is installed:
+
+```bash
+# 1. Prepare Docker environment configuration
+cp .env.example .env.docker
+
+# 2. Start PostgreSQL and FastAPI containers
+docker compose up -d
+
+# 3. Stream container logs
+docker compose logs -f api
+```
+
+---
+
+## REST API Specification
+
+### Health & Metadata
+- `GET /health` &rarr; Checks server status, C-MAPSS model readiness, and AI4I model readiness.
+- `GET /models/info` &rarr; Returns loaded production models and evaluation benchmark leaderboards.
+
+### Real-time Predictions
+- **`POST /predict/ai4i`** (Industrial sensor inputs):
+  ```json
+  {
+    "machine_id": "M-1024",
+    "air_temp_k": 300.5,
+    "process_temp_k": 310.2,
+    "rotational_speed_rpm": 1450.0,
+    "torque_nm": 55.0,
+    "tool_wear_min": 160.0,
+    "type": "M"
+  }
+  ```
+  **Response**:
+  ```json
+  {
+    "machine_id": "M-1024",
+    "timestamp": "2026-10-15T04:20:00Z",
+    "failure_probability": 0.8833,
+    "health_status": "HIGH RISK",
+    "is_anomaly": true,
+    "anomaly_score": -0.074,
+    "estimated_rul_cycles": 24.2,
+    "top_contributing_factors": [
+      { "feature": "rotational_speed_rpm", "shap_value": 0.1642, "direction": "increases risk" },
+      { "feature": "torque_nm", "shap_value": 0.1453, "direction": "increases risk" }
+    ],
+    "recommended_action": "Schedule preventive maintenance immediately.",
+    "model_name": "RandomForestClassifier",
+    "prediction_id": 15
+  }
+  ```
+
+- **`POST /predict`** (NASA C-MAPSS full feature vector):
+  Takes engineered rolling statistics and trend slopes (`sensor_2_roll_mean`, etc.), returning failure probability, RUL estimation, and anomaly score.
+
+### Fleet & History
+- `GET /machines` &rarr; Real-time status for the monitored fleet.
+- `GET /history` &rarr; Paginated prediction audit log (`?page=1&page_size=20&health_status=HIGH+RISK&is_anomaly=true`).
+- `GET /history/{machine_id}` &rarr; Scoped historical predictions for a single machine.
+- `GET /machines/db` &rarr; Persisted machine inventory snapshots from the database.
+
+---
+
+## Frontend Dashboard Features
+
+The dashboard ([dashboard/index.html](dashboard/index.html)) provides a single-pane-of-glass operator interface:
+
+1. **Fleet Health Sidebar**: Real-time status list with risk indicator dots, individual failure probabilities, and fleet-wide summary counters.
+2. **Active Fleet Alerts**: Dynamic alert feed surfacing critical-risk machines and Isolation Forest anomalies with one-click inspection.
+3. **Telemetry & RUL Gauges**: Dynamic cards displaying failure probability bars, estimated remaining cycles, and anomaly scores.
+4. **SHAP Feature Impact**: Visual directional bars explaining *why* the model predicted a failure (e.g., elevated torque or tool wear).
+5. **Interactive Sensor Inference**: Form to test sensor readings and inspect instant live predictions with sub-second latency.
+6. **Prediction History & Audit Log**: Database-backed table displaying past predictions with timestamp, machine ID, model name, and risk badges.
+7. **Model Evaluation Leaderboards**: Direct display of benchmark metrics (F1, Precision, Recall, ROC-AUC) comparing Random Forest, XGBoost, and LightGBM.
+
+---
+
+## Database & Migrations
+
+The database layer uses SQLAlchemy 2.0 and Alembic:
+
+- **`machines`**: Unique machine records, dataset origin, latest failure probability, health status, RUL, and prediction counter.
+- **`prediction_records`**: Immutable historical audit log containing prediction inputs, timestamps, probability, anomaly score, and full SHAP factor JSON.
+
+### Database Commands
+
+```bash
+# Run pending migrations
+alembic upgrade head
+
+# Generate a new migration after editing src/db/models.py
+alembic revision --autogenerate -m "describe_change"
+
+# Rollback one migration
+alembic downgrade -1
+```
+
+---
+
+## Automated Testing
+
+Run the full suite using pytest:
+
+```bash
+pytest tests/ -v
+```
+
+The 35 automated tests cover:
+- **API Tests** ([tests/test_api.py](tests/test_api.py)): Health checks, contract validation, prediction shapes, history filtering, and pagination.
+- **Database Tests** ([tests/test_db.py](tests/test_db.py)): ORM models, snapshot updates, foreign-key relationships, and cascade deletions using an isolated in-memory SQLite database.
+- **Model Promotion Tests** ([tests/test_model_promotion.py](tests/test_model_promotion.py)): Lambda retrain handler logic, S3 metrics read-back, and F1 improvement margin validation (mocked via `moto`).
+
+---
+
+## Repository Structure
+
+```
+pdm-platform/
+├── alembic/                  # Database migration scripts
+│   ├── versions/             # Versioned schema migrations
+│   └── env.py                # Alembic environment runner
+├── alembic.ini               # Alembic configuration
+├── dashboard/                # Live frontend monitoring interface
+│   └── index.html            # Single-page dashboard (HTML5/CSS3/Vanilla JS)
+├── data/                     # Raw and processed datasets
+│   ├── raw/                  # C-MAPSS raw files (train_FD001.txt, etc.)
+│   └── raw_ai4i/             # AI4I 2020 CSV dataset
+├── Dockerfile                # Multi-stage production container image
+├── docker-compose.yml        # Multi-service setup (PostgreSQL + FastAPI)
+├── infra/                    # Deployment infrastructure
+│   ├── cloudformation/       # ECS Fargate, ALB, EventBridge templates
+│   └── retrain_lambda/       # Weekly retrain Lambda with model promotion
+├── models/                   # Serialized C-MAPSS model artifacts (.joblib)
+├── models_ai4i/              # Serialized AI4I model artifacts (.joblib)
+├── pdm_local.db              # Local development SQLite database
+├── requirements.txt          # Python dependencies
+├── run_pipeline.py           # End-to-end C-MAPSS training pipeline
+├── run_pipeline_ai4i.py      # End-to-end AI4I training pipeline
+├── src/
+│   ├── data/                 # Loaders and synthetic data generators
+│   ├── db/                   # SQLAlchemy models, session factory, and CRUD
+│   ├── features/             # Feature engineering pipelines
+│   ├── models/               # Classifier comparisons, RUL, and SHAP
+│   ├── monitoring/           # CloudWatch metrics hooks
+│   └── serving/              # FastAPI application and route handlers
+└── tests/                    # Pytest test suite (API, DB, Model promotion)
+```
+
+---
+
+## License
+
+This project is licensed under the Apache 2.0 License.

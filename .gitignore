@@ -1,0 +1,59 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+build/
+dist/
+
+# Virtual environments
+.venv/
+.venv*/
+venv/
+ENV/
+env/
+
+# Testing & coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment & credentials
+.env
+.env.*
+!.env.example
+
+# SQLite databases & sidecar files
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Raw datasets (excluded temporarily pending provenance/licensing verification)
+data/raw/
+data/raw_ai4i/
+
+# Serialized ML model artifacts (excluded temporarily; leaderboard CSVs preserved)
+*.joblib
+*.pkl
+*.pickle
+
+# Logs & temporary files
+*.log
+*.tmp
+*.bak
+
+# Backup archives
+*.zip
+*.tar.gz
+*.tgz
+
+# OS & IDE files
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo

@@ -1,0 +1,39 @@
+version: "3.9"
+
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.docker           # create from .env.example — never commit real creds
+    environment:
+      - DATABASE_URL=postgresql+psycopg2://pdm:pdm@db:5432/pdm
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./models:/app/models
+      - ./models_ai4i:/app/models_ai4i
+    command: >
+      sh -c "alembic upgrade head && uvicorn src.serving.main:app --host 0.0.0.0 --port 8000"
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pdm
+      POSTGRES_PASSWORD: pdm
+      POSTGRES_DB: pdm
+    ports:
+      - "5432:5432"
+    volumes:
+      - pdm_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pdm -d pdm"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  pdm_pgdata:

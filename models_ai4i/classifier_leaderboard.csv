@@ -1,0 +1,4 @@
+model,precision,recall,f1,roc_auc
+random_forest,0.9643,0.7941,0.871,0.9846
+xgboost,0.8116,0.8235,0.8175,0.9851
+lightgbm,0.7436,0.8529,0.7945,0.9811
