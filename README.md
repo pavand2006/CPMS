@@ -80,7 +80,9 @@ flowchart TD
 ## Quickstart & Local Execution
 
 ### Prerequisites
-- Python 3.9+ (or virtual environment in `../.venv`)
+- **Python 3.11** (verified on `3.11.18`, matching Docker and CI/CD)
+- **Apple Silicon (macOS ARM64):** `brew install python@3.11 libomp` (`libomp` is required by LightGBM/XGBoost)
+- **Linux (Debian/Ubuntu):** `libgomp1` and `libpq-dev` (included in `Dockerfile`)
 - (Optional) Docker & Docker Compose
 
 ### Native Setup (macOS / Linux)
@@ -89,20 +91,39 @@ flowchart TD
 # 1. Navigate to the project root
 cd pdm-platform
 
-# 2. Activate virtual environment
-source ../.venv/bin/activate
-pip install -r requirements.txt
+# 2. Create and activate an isolated Python 3.11 virtual environment
+python3.11 -m venv ../.venv311
+source ../.venv311/bin/activate
 
-# 3. (Optional) Run the training pipelines to regenerate model artifacts
-python run_pipeline.py          # NASA C-MAPSS: Classifier + RUL Regressor + Isolation Forest
-python run_pipeline_ai4i.py     # AI4I 2020: Classifier + Isolation Forest
+# 3. Install reproducible pinned dependencies
+pip install -r requirements.txt -c constraints.txt
 
-# 4. Apply database migrations (SQLite by default)
-alembic upgrade head
+# 4. Train isolated model artifacts (recommended to match your Python 3.11 library versions)
+python run_pipeline.py --output-dir runtime_artifacts/models
+python run_pipeline_ai4i.py --output-dir runtime_artifacts/models_ai4i
 
-# 5. Start the API server and integrated dashboard
-uvicorn src.serving.main:app --host 127.0.0.1 --port 8000
+# 5. Apply database migrations (SQLite by default) and optionally seed demo fleet
+DATABASE_URL="sqlite:///./runtime_artifacts/pdm_dev.db" alembic upgrade head
+DATABASE_URL="sqlite:///./runtime_artifacts/pdm_dev.db" MODEL_DIR="runtime_artifacts/models" MODEL_DIR_AI4I="runtime_artifacts/models_ai4i" python -m src.serving.demo_fleet
+
+# 6. Start the API server and integrated dashboard
+DATABASE_URL="sqlite:///./runtime_artifacts/pdm_dev.db" MODEL_DIR="runtime_artifacts/models" MODEL_DIR_AI4I="runtime_artifacts/models_ai4i" uvicorn src.serving.main:app --host 127.0.0.1 --port 8000
 ```
+
+### Automated Testing
+
+```bash
+DATABASE_URL="sqlite:///:memory:" \
+MODEL_DIR="runtime_artifacts/models" \
+MODEL_DIR_AI4I="runtime_artifacts/models_ai4i" \
+pytest tests/ -v
+```
+
+### Dependency Management & Model Compatibility
+- **`requirements.txt`** pins all direct dependencies; **`constraints.txt`** records the resolved transitive dependency tree (`Python 3.11.18`, macOS `arm64`).
+- **Model Artifact Compatibility:** `.joblib` artifacts are sensitive to `scikit-learn`, `xgboost`, and `numpy` versions. Always retrain or verify artifacts against `training_metadata.json` when upgrading ML dependencies.
+- **Updating Dependencies:** Update the target version in `requirements.txt`, install into a clean Python 3.11 venv, re-run `run_pipeline*.py` and `pytest tests/ -v`, then refresh `constraints.txt` (excluding `pip`, `setuptools`, `wheel`) and verify on Linux before container deployment.
+- **Platform Limitations:** `constraints.txt` was resolved on macOS `arm64`; Linux container builds (`Dockerfile`) have not been executed locally because Docker is not installed on this workstation.
 
 Once started:
 - **Web Dashboard**: [http://127.0.0.1:8000/](http://127.0.0.1:8000/) or [http://127.0.0.1:8000/dashboard](http://127.0.0.1:8000/dashboard)
