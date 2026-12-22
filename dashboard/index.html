@@ -256,6 +256,7 @@
       <div class="u-meta">
         <div class="u-name" id="userName">Loading session...</div>
         <div class="u-org" id="userOrg"></div>
+        <select id="orgSwitcher" style="display:none; margin-top:4px; width:100%; font-size:11px; background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:4px; padding:3px 6px;"></select>
       </div>
       <button type="button" class="btn-logout" id="logoutBtn">Sign out</button>
     </div>
@@ -439,10 +440,58 @@ function renderAlerts() {
   });
 }
 
+function canWriteOperations() {
+  return Boolean(currentAuth && (currentAuth.current_role === "ADMIN" || currentAuth.current_role === "ENGINEER"));
+}
+
+function isAdminUser() {
+  return Boolean(currentAuth && currentAuth.current_role === "ADMIN");
+}
+
 function buildInteractiveFormHtml(defaultMachineId) {
+  if (!canWriteOperations()) {
+    return `
+      <div class="interactive-panel">
+        <h2><span>Read-Only Access (${escapeHtml(currentAuth?.current_role || "VIEWER")})</span></h2>
+        <p style="font-size:12px; color:var(--text-dim); margin:0;">
+          Your role permits viewing fleet telemetry and prediction history. Machine registration and inference submission require ENGINEER or ADMIN access.
+        </p>
+      </div>
+    `;
+  }
   const safeMachineId = escapeHtml(defaultMachineId || "M-CUSTOM-1");
   return `
-    <div class="interactive-panel">
+    <div class="interactive-panel" id="registerMachineSection" style="margin-bottom:14px;">
+      <h2>
+        <span>Register Machine</span>
+        <span style="font-size:11px; font-weight:400; color:var(--text-dim);">POST ${escapeHtml(API_BASE || window.location.origin)}/machines</span>
+      </h2>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="reg-machine-id">Machine ID</label>
+          <input type="text" id="reg-machine-id" placeholder="M-NEW-01">
+        </div>
+        <div class="form-group">
+          <label for="reg-dataset">Dataset Profile</label>
+          <select id="reg-dataset">
+            <option value="ai4i" selected>ai4i</option>
+            <option value="cmapss">cmapss</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="reg-name">Name (optional)</label>
+          <input type="text" id="reg-name" placeholder="Line A Mill">
+        </div>
+        <div class="form-group">
+          <label for="reg-type">Type (optional)</label>
+          <input type="text" id="reg-type" placeholder="M">
+        </div>
+      </div>
+      <button type="button" class="btn-predict" id="btn-register-machine">Register Machine</button>
+      <div class="pred-status" id="regStatus"></div>
+    </div>
+
+    <div class="interactive-panel" id="predictFormSection">
       <h2>
         <span>Manual Sensor Inference (AI4I)</span>
         <span style="font-size:11px; font-weight:400; color:var(--text-dim);">POST ${escapeHtml(API_BASE || window.location.origin)}/predict/ai4i</span>
@@ -532,13 +581,56 @@ function buildHistoryAndMetricsHtml(selectedMachineId) {
       </div>
     </div>
 
+    ${isAdminUser() ? `
+    <div class="section" id="adminOrgSection">
+      <h2>
+        <span>Organization Admin: Members, Invitations &amp; Audit Events</span>
+        <button type="button" id="btn-admin-refresh" class="filter-btn">&#x21bb; Refresh Admin</button>
+      </h2>
+      <p style="font-size:11px; color:var(--text-dim); margin-bottom:10px;">
+        Note: Pending invitations are recorded securely, but public invitation acceptance remains disabled until email ownership verification is implemented.
+      </p>
+      <div class="form-grid" style="margin-bottom:10px;">
+        <div class="form-group">
+          <label for="inv-email">Invite Email</label>
+          <input type="email" id="inv-email" placeholder="engineer@example.com">
+        </div>
+        <div class="form-group">
+          <label for="inv-role">Role</label>
+          <select id="inv-role">
+            <option value="ENGINEER" selected>ENGINEER</option>
+            <option value="VIEWER">VIEWER</option>
+          </select>
+        </div>
+      </div>
+      <button type="button" class="btn-predict" id="btn-create-invite" style="margin-bottom:10px;">Create Invitation</button>
+      <div class="pred-status" id="adminInviteStatus"></div>
+      <div id="adminMembersWrap" style="margin-top:12px; font-size:12px; color:var(--text-dim);">Loading organization members...</div>
+      <div id="adminInvitesWrap" style="margin-top:12px; font-size:12px; color:var(--text-dim);">Loading invitations...</div>
+      <div id="adminAuditWrap" style="margin-top:12px; font-size:12px; color:var(--text-dim);">Loading security audit events...</div>
+    </div>
+    ` : ""}
+
     <div class="conn-note">API Base: <code>${escapeHtml(API_BASE || window.location.origin)}</code> &bull; Read-only GET endpoints; POST requests persist predictions</div>
   `;
 }
 
 function bindSharedEvents(selectedMachineId) {
+  const regBtn = document.getElementById("btn-register-machine");
+  if (regBtn) regBtn.addEventListener("click", triggerMachineRegistration);
+
   const predBtn = document.getElementById("btn-run-prediction");
   if (predBtn) predBtn.addEventListener("click", triggerLivePrediction);
+
+  const adminRefreshBtn = document.getElementById("btn-admin-refresh");
+  if (adminRefreshBtn) adminRefreshBtn.addEventListener("click", loadAdminPanel);
+
+  const inviteBtn = document.getElementById("btn-create-invite");
+  if (inviteBtn) inviteBtn.addEventListener("click", triggerCreateInvitation);
+
+  if (isAdminUser()) {
+    loadAdminPanel();
+  }
 
   const histAll = document.getElementById("btn-hist-all");
   if (histAll) histAll.addEventListener("click", () => toggleHistoryScope(null));
@@ -908,6 +1000,96 @@ async function triggerLivePrediction() {
   }
 }
 
+async function triggerMachineRegistration() {
+  const statusEl = document.getElementById("regStatus");
+  const machineId = (document.getElementById("reg-machine-id")?.value || "").trim();
+  const dataset = document.getElementById("reg-dataset")?.value || "ai4i";
+  const name = (document.getElementById("reg-name")?.value || "").trim() || null;
+  const machineType = (document.getElementById("reg-type")?.value || "").trim() || null;
+  if (!machineId) {
+    if (statusEl) statusEl.textContent = "Machine ID is required.";
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/machines`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ machine_id: machineId, dataset, name, machine_type: machineType }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (statusEl) statusEl.textContent = `Registration failed: ${body.detail || res.status}`;
+      return;
+    }
+    if (statusEl) statusEl.textContent = `Registered ${body.machine_id} (${body.dataset})`;
+    await tryLoadLive();
+    activeId = body.machine_id;
+    renderSidebar();
+    renderMain();
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function triggerCreateInvitation() {
+  const statusEl = document.getElementById("adminInviteStatus");
+  const email = (document.getElementById("inv-email")?.value || "").trim();
+  const role = document.getElementById("inv-role")?.value || "ENGINEER";
+  if (!email) {
+    if (statusEl) statusEl.textContent = "Invite email is required.";
+    return;
+  }
+  const res = await fetch(`${API_BASE}/orgs/invitations`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ email, role }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (statusEl) statusEl.textContent = `Invite failed: ${body.detail || res.status}`;
+    return;
+  }
+  if (statusEl) statusEl.textContent = `Invitation #${body.id} created for ${body.email} (${body.role}).`;
+  await loadAdminPanel();
+}
+
+async function loadAdminPanel() {
+  if (!isAdminUser()) return;
+  const membersWrap = document.getElementById("adminMembersWrap");
+  const invitesWrap = document.getElementById("adminInvitesWrap");
+  const auditWrap = document.getElementById("adminAuditWrap");
+  try {
+    const [mRes, iRes, aRes] = await Promise.all([
+      fetch(`${API_BASE}/orgs/members`, { credentials: "same-origin" }),
+      fetch(`${API_BASE}/orgs/invitations`, { credentials: "same-origin" }),
+      fetch(`${API_BASE}/audit-events?page=1&page_size=10`, { credentials: "same-origin" }),
+    ]);
+    if (membersWrap && mRes.ok) {
+      const mData = await mRes.json();
+      membersWrap.innerHTML = `<strong>Members (${mData.total})</strong>: ` +
+        mData.members.map(m => `${escapeHtml(m.email)} [${escapeHtml(m.role)}${m.is_active ? "" : ", inactive"}]`).join(" | ");
+    }
+    if (invitesWrap && iRes.ok) {
+      const iData = await iRes.json();
+      invitesWrap.innerHTML = `<strong>Invitations (${iData.total})</strong>: ` +
+        (iData.invitations.length
+          ? iData.invitations.map(inv => `${escapeHtml(inv.email)} (${escapeHtml(inv.role)}, ${escapeHtml(inv.status)})`).join(" | ")
+          : "None");
+    }
+    if (auditWrap && aRes.ok) {
+      const aData = await aRes.json();
+      auditWrap.innerHTML = `<strong>Recent Audit Events (${aData.total})</strong>: ` +
+        (aData.events.length
+          ? aData.events.map(ev => `${escapeHtml(ev.event_type)} (${escapeHtml(ev.created_at)})`).join(" | ")
+          : "None");
+    }
+  } catch (err) {
+    if (membersWrap) membersWrap.textContent = `Admin load error: ${err.message}`;
+  }
+}
+
 async function tryLoadLive() {
   try {
     const meRes = await fetch(`${API_BASE}/auth/me`, {
@@ -924,6 +1106,34 @@ async function tryLoadLive() {
     document.getElementById("userOrg").textContent =
       `${currentAuth.active_organization.name} (${currentAuth.current_role})`;
 
+    const switcher = document.getElementById("orgSwitcher");
+    if (switcher && Array.isArray(currentAuth.memberships) && currentAuth.memberships.length > 1) {
+      switcher.style.display = "block";
+      switcher.innerHTML = "";
+      currentAuth.memberships.forEach(mem => {
+        const opt = document.createElement("option");
+        opt.value = String(mem.organization_id);
+        opt.textContent = `${mem.organization_name} (${mem.role})`;
+        if (mem.organization_id === currentAuth.active_organization.id) opt.selected = true;
+        switcher.appendChild(opt);
+      });
+      switcher.onchange = async () => {
+        const orgId = Number(switcher.value);
+        const swRes = await fetch(`${API_BASE}/auth/switch-org`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ organization_id: orgId }),
+        });
+        if (swRes.ok) {
+          historyFilterMachine = null;
+          await tryLoadLive();
+        }
+      };
+    } else if (switcher) {
+      switcher.style.display = "none";
+    }
+
     const health = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(3000) });
     if (!health.ok) throw new Error("API health check failed");
 
@@ -935,31 +1145,9 @@ async function tryLoadLive() {
       window.location.assign("/login");
       return;
     }
-    if (mRes.status === 503) {
-      const info = await mRes.json().catch(() => ({}));
-      fleet = [];
-      activeId = null;
-      renderSidebar();
-      const mainEl = document.getElementById("main");
-      mainEl.innerHTML = `
-        <div class="empty-state">
-          <h2>Workspace Isolation Pending (Stage 06C)</h2>
-          <p>${escapeHtml(info.detail || "Operational fleet and prediction routes are temporarily unavailable pending organization isolation.")}</p>
-        </div>
-        <div class="section" id="metricsSection">
-          <h2>
-            <span>Model Validation Metrics (Baseline Split)</span>
-            <span style="font-size:11px; font-weight:400; color:var(--text-dim);">GET ${escapeHtml(API_BASE || window.location.origin)}/models/info</span>
-          </h2>
-          <div id="metricsContent"><div style="color:var(--text-dim); font-size:12px;">Loading model validation benchmarks...</div></div>
-        </div>
-      `;
-      loadModelMetrics();
-      return;
-    }
     if (!mRes.ok) throw new Error(`HTTP ${mRes.status} from /machines`);
     const data = await mRes.json();
-    fleet = Array.isArray(data) ? data : [];
+    fleet = Array.isArray(data) ? data : (Array.isArray(data.machines) ? data.machines : []);
     activeId = fleet.length > 0 ? fleet[0].machine_id : null;
     renderSidebar();
     renderMain();

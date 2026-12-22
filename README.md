@@ -318,6 +318,27 @@ pdm-platform/
 
 ---
 
+## Multi-Organization Isolation, RBAC & Invitations (Stage 06C)
+
+CPMS enforces strict organization-level multi-tenant isolation at both the API and database layers (`alembic` revision `c9d2e3f4a502`):
+
+- **Database Enforcement**: `machines` enforces per-organization uniqueness (`uq_machines_org_machine_id`) and a composite key (`uq_machines_id_org`), while `prediction_records` enforces a composite foreign key (`fk_pred_machine_org`) preventing cross-organization machine references even at the SQL layer (`PRAGMA foreign_keys=ON` on SQLite).
+- **Explicit Machine Registration**: Predictions require a pre-registered, non-archived machine in the caller's active organization matching the target dataset profile (`POST /machines` -> `POST /predict` or `POST /predict/ai4i`).
+- **Role-Based Access Control (RBAC)**:
+  - `ADMIN`: Full operational access, member role management (`GET/PATCH/DELETE /orgs/members`), invitations (`POST/GET/DELETE /orgs/invitations`), and security audit log (`GET /audit-events`), with transactional last-admin protection.
+  - `ENGINEER`: Register machines (`POST /machines`), run predictions (`POST /predict`, `POST /predict/ai4i`), and read org-scoped fleet/history.
+  - `VIEWER`: Read-only access to org-scoped fleet, machines, and prediction history.
+- **Organization Switching**: Multi-org members can switch active organization via `POST /auth/switch-org` (CSRF-protected).
+- **Legacy Data Isolation**: Pre-existing unscoped records are quarantined in an inactive internal `Legacy Demo Organization` (`slug="legacy-demo-internal"`, `is_active=False`) with zero memberships.
+- **Demo Fleet Seeding**: Requires explicit organization targeting:
+  ```bash
+  python -m src.serving.demo_fleet --org-slug <active-org-slug>
+  ```
+- **Invitation Limitation**: Pending invitations are hashed and persisted, but public `POST /orgs/invitations/accept` remains fail-closed (`HTTP 503`) until email ownership verification is implemented.
+- **Migration Rollback**: Revert schema changes with `alembic downgrade b8e4a1f2c901` (aborts if duplicate `machine_id` values exist across organizations).
+
+---
+
 ## License
 
 This project is licensed under the Apache 2.0 License.

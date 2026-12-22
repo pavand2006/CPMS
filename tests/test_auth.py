@@ -258,22 +258,16 @@ def test_route_protection_health_and_legacy_fail_closed(client):
     for ep in ["/models/info", "/machines", "/machines/db", "/history", "/auth/me"]:
         assert client.get(ep).status_code == 401
 
-    # Authenticated user gets /models/info (200 or 503 if no models), but legacy operational routes fail closed (503)
+    # Authenticated user gets org-scoped operational routes (200 for lists, 404 for unknown machine),
+    # while public invitation acceptance remains fail-closed (503).
     _register(client, email="ops@example.com", password="ops user passphrase 12345")
     csrf = client.get("/auth/me").json()["csrf_token"]
-    for ep in ["/machines", "/machines/db", "/history", "/history/M-1024", "/machines/db/M-1024"]:
-        assert client.get(ep).status_code == 503
-    assert client.post("/predict", json={"machine_id": "M1", "features": {}}, headers={"X-CSRF-Token": csrf}).status_code == 503
+    for ep in ["/machines", "/machines/db", "/history"]:
+        assert client.get(ep).status_code == 200
+    for ep in ["/history/M-1024", "/machines/db/M-1024"]:
+        assert client.get(ep).status_code == 404
     assert client.post(
-        "/predict/ai4i",
-        json={
-            "machine_id": "M1",
-            "air_temp_k": 300.0,
-            "process_temp_k": 310.0,
-            "rotational_speed_rpm": 1500.0,
-            "torque_nm": 40.0,
-            "tool_wear_min": 10.0,
-            "type": "M",
-        },
+        "/orgs/invitations/accept",
+        json={"token": "x" * 24},
         headers={"X-CSRF-Token": csrf},
     ).status_code == 503

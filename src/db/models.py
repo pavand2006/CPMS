@@ -1,27 +1,21 @@
-"""ORM models: Machine and PredictionRecord.
+"""ORM models for CPMS: Machine, PredictionRecord, Auth, Organizations, and Audit."""
+from __future__ import annotations
 
-Machines table  — one row per unique machine_id, carrying its latest
-                  known health snapshot for fast fleet-overview queries.
-
-PredictionRecord table — append-only history of every prediction served
-                         by the API, with full JSON payloads for SHAP
-                         explanations and model metadata.
-"""
-from __future__ import annotations  # enables postponed evaluation for all annotations
 from datetime import datetime, timezone
-from typing import Optional, List
+from typing import List, Optional
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
-    JSON,
     UniqueConstraint,
-    func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -29,23 +23,31 @@ from src.db.session import Base
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)  # store as UTC-naive
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Machine(Base):
-    """One row per unique machine identifier.
+    """Organization-scoped machine registry carrying latest prediction snapshot."""
 
-    Updated in-place on every prediction so the row always reflects
-    the most-recent known state — useful for fleet overview queries
-    without aggregating the full history table.
-    """
     __tablename__ = "machines"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "machine_id", name="uq_machines_org_machine_id"),
+        UniqueConstraint("id", "organization_id", name="uq_machines_id_org"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    machine_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
-    dataset: Mapped[str] = mapped_column(String(16), nullable=False, default="ai4i")  # "cmapss" | "ai4i"
+    organization_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    machine_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    machine_type: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    dataset: Mapped[str] = mapped_column(String(16), nullable=False, default="ai4i")
+    is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
 
-    # Latest snapshot — kept in sync on every prediction
     latest_failure_probability: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     latest_health_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     latest_is_anomaly: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
@@ -53,39 +55,49 @@ class Machine(Base):
     latest_model_name: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     prediction_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
-    first_seen_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, default=_utcnow
-    )
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_utcnow, onupdate=_utcnow
     )
 
-    # Relationship
+    organization: Mapped["Organization"] = relationship("Organization", back_populates="machines")
     predictions: Mapped[List["PredictionRecord"]] = relationship(
-        "PredictionRecord", back_populates="machine", cascade="all, delete-orphan"
+        "PredictionRecord",
+        back_populates="machine",
+        primaryjoin="and_(Machine.id == PredictionRecord.machine_fk, Machine.organization_id == PredictionRecord.organization_id)",
+        foreign_keys="[PredictionRecord.machine_fk, PredictionRecord.organization_id]",
     )
 
     def __repr__(self) -> str:
-        return f"<Machine id={self.machine_id!r} status={self.latest_health_status!r}>"
+        return f"<Machine org={self.organization_id} id={self.machine_id!r} status={self.latest_health_status!r}>"
 
 
 class PredictionRecord(Base):
-    """Append-only log of every prediction the API has served.
+    """Append-only organization-scoped prediction audit log."""
 
-    SHAP contributions and raw input features are stored as JSON so
-    the schema stays stable regardless of which feature set was used
-    (C-MAPSS vs. AI4I) and as the feature set evolves over time.
-    """
     __tablename__ = "prediction_records"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id"], ["organizations.id"], ondelete="RESTRICT", name="fk_pred_org"
+        ),
+        ForeignKeyConstraint(
+            ["machine_fk", "organization_id"],
+            ["machines.id", "machines.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_pred_machine_org",
+        ),
+        Index("ix_prediction_records_org_predicted_at", "organization_id", "predicted_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    machine_fk: Mapped[int] = mapped_column(
-        Integer, ForeignKey("machines.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    organization_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    machine_fk: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     machine_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    dataset: Mapped[str] = mapped_column(String(16), nullable=False)  # "cmapss" | "ai4i"
+    submitted_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    dataset: Mapped[str] = mapped_column(String(16), nullable=False)
 
-    # Core prediction outputs
     failure_probability: Mapped[float] = mapped_column(Float, nullable=False)
     health_status: Mapped[str] = mapped_column(String(32), nullable=False)
     is_anomaly: Mapped[bool] = mapped_column(Boolean, nullable=False)
@@ -93,33 +105,31 @@ class PredictionRecord(Base):
     estimated_rul_cycles: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     recommended_action: Mapped[str] = mapped_column(Text, nullable=False)
 
-    # Model metadata
     model_name: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-
-    # JSON payloads — stored as TEXT for broad DB compat, cast via JSON type
-    shap_factors: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    shap_factors: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     input_features: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
     predicted_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_utcnow, index=True
     )
 
-    # Relationship back to machine
-    machine: Mapped["Machine"] = relationship("Machine", back_populates="predictions")
+    machine: Mapped["Machine"] = relationship(
+        "Machine",
+        back_populates="predictions",
+        primaryjoin="and_(Machine.id == PredictionRecord.machine_fk, Machine.organization_id == PredictionRecord.organization_id)",
+        foreign_keys="[PredictionRecord.machine_fk, PredictionRecord.organization_id]",
+    )
 
     def __repr__(self) -> str:
         return (
-            f"<PredictionRecord id={self.id} machine={self.machine_id!r} "
-            f"prob={self.failure_probability:.3f} at={self.predicted_at}>"
+            f"<PredictionRecord id={self.id} org={self.organization_id} "
+            f"machine={self.machine_id!r} prob={self.failure_probability:.3f}>"
         )
 
 
-# ---------------------------------------------------------------------------
-# Authentication, Organization & Security Audit Models (Stage 06B)
-# ---------------------------------------------------------------------------
-
 class User(Base):
     """Registered user account (no global admin privileges)."""
+
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -141,7 +151,8 @@ class User(Base):
 
 
 class Organization(Base):
-    """Tenant organization for isolating machines and predictions."""
+    """Tenant organization isolating machines, predictions, and members."""
+
     __tablename__ = "organizations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -153,10 +164,12 @@ class Organization(Base):
     memberships: Mapped[List["OrganizationMembership"]] = relationship(
         "OrganizationMembership", back_populates="organization", cascade="all, delete-orphan"
     )
+    machines: Mapped[List["Machine"]] = relationship("Machine", back_populates="organization")
 
 
 class OrganizationMembership(Base):
     """Organization-scoped role assignment (ADMIN, ENGINEER, VIEWER)."""
+
     __tablename__ = "organization_memberships"
     __table_args__ = (
         UniqueConstraint("user_id", "organization_id", name="uq_membership_user_org"),
@@ -169,7 +182,7 @@ class OrganizationMembership(Base):
     organization_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    role: Mapped[str] = mapped_column(String(16), nullable=False)  # ADMIN | ENGINEER | VIEWER
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
 
@@ -179,6 +192,7 @@ class OrganizationMembership(Base):
 
 class AuthenticationSession(Base):
     """Server-side opaque session storing only SHA-256 token_hash and bound CSRF token."""
+
     __tablename__ = "authentication_sessions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -199,8 +213,30 @@ class AuthenticationSession(Base):
     active_organization: Mapped["Organization"] = relationship("Organization")
 
 
+class Invitation(Base):
+    """Organization invitation storing only SHA-256 token_hash (72h single-use)."""
+
+    __tablename__ = "invitations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    organization_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    invited_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)  # ENGINEER | VIEWER
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class SecurityAuditEvent(Base):
-    """Append-only authentication & security event log (never stores secrets)."""
+    """Append-only organization-scoped authentication & security event log."""
+
     __tablename__ = "security_audit_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

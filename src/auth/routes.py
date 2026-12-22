@@ -383,3 +383,68 @@ def get_me(
 ):
     _set_no_store_headers(response)
     return _build_me_payload(db, ctx)
+
+
+class SwitchOrgRequest(BaseModel):
+    organization_id: int
+
+
+@router.post("/switch-org")
+def switch_organization(
+    payload: SwitchOrgRequest,
+    response: Response,
+    ctx: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+):
+    """Switch the active organization on the current authenticated session."""
+    from datetime import datetime, timezone
+
+    from src.db.models import Organization, OrganizationMembership, SecurityAuditEvent
+
+    _set_no_store_headers(response)
+
+    target_org = (
+        db.query(Organization)
+        .filter(
+            Organization.id == payload.organization_id,
+            Organization.is_active.is_(True),
+        )
+        .first()
+    )
+    if target_org is None:
+        raise HTTPException(status_code=404, detail="Active organization not found")
+
+    target_membership = (
+        db.query(OrganizationMembership)
+        .filter(
+            OrganizationMembership.user_id == ctx.user.id,
+            OrganizationMembership.organization_id == target_org.id,
+            OrganizationMembership.is_active.is_(True),
+        )
+        .first()
+    )
+    if target_membership is None:
+        raise HTTPException(status_code=403, detail="Not an active member of target organization")
+
+    previous_org_id = ctx.session.active_organization_id
+    ctx.session.active_organization_id = target_org.id
+    db.add(
+        SecurityAuditEvent(
+            event_type="organization_switched",
+            actor_user_id=ctx.user.id,
+            organization_id=target_org.id,
+            target_type="organization",
+            target_id=str(target_org.id),
+            details={"from_org_id": previous_org_id, "to_org_id": target_org.id},
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+
+    updated_ctx = AuthContext(
+        user=ctx.user,
+        session=ctx.session,
+        organization=target_org,
+        membership=target_membership,
+    )
+    return _build_me_payload(db, updated_ctx)

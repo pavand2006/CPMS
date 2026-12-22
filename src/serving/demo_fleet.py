@@ -63,8 +63,13 @@ SAMPLE_FLEET: list[dict] = [
 SAMPLE_MACHINE_IDS: frozenset[str] = frozenset(m["machine_id"] for m in SAMPLE_FLEET)
 
 
-def seed_demo_fleet(db: Session) -> dict[str, int]:
-    """Idempotently seed the 4 demonstration machines if not already present.
+def seed_demo_fleet(
+    db: Session,
+    *,
+    organization_id: int,
+    created_by_user_id: int | None = None,
+) -> dict[str, int]:
+    """Idempotently register and seed the 4 demonstration machines for a specific org.
 
     Requires AI4I models to be loaded in `_state`.
     Returns counts: {"created": int, "skipped": int}.
@@ -77,23 +82,60 @@ def seed_demo_fleet(db: Session) -> dict[str, int]:
     created = 0
     skipped = 0
     for item in SAMPLE_FLEET:
-        if crud.get_machine_by_id(db, item["machine_id"]) is not None:
+        if crud.get_machine_by_id(db, organization_id=organization_id, machine_id=item["machine_id"]) is not None:
             skipped += 1
             continue
+        crud.create_machine(
+            db,
+            organization_id=organization_id,
+            machine_id=item["machine_id"],
+            dataset="ai4i",
+            name=item["machine_id"],
+            machine_type=item["type"],
+            created_by_user_id=created_by_user_id,
+        )
+        db.commit()
         reading = AI4IReading(**item)
-        run_ai4i_inference_and_persist(reading, db, is_sample=True)
+        run_ai4i_inference_and_persist(
+            reading,
+            db,
+            organization_id=organization_id,
+            submitted_by_user_id=created_by_user_id,
+            is_sample=True,
+        )
         created += 1
     return {"created": created, "skipped": skipped}
 
 
 def main() -> None:
+    import argparse
+
+    from src.db.models import Organization
+
+    parser = argparse.ArgumentParser(
+        description="Seed the 4 AI4I demonstration machines into a specific active organization."
+    )
+    parser.add_argument(
+        "--org-slug",
+        required=True,
+        help="Slug of the target active organization (explicitly required).",
+    )
+    args = parser.parse_args()
+
     Base.metadata.create_all(bind=engine)
     load_models_into_state()
     db = SessionLocal()
     try:
-        summary = seed_demo_fleet(db)
+        org = (
+            db.query(Organization)
+            .filter(Organization.slug == args.org_slug, Organization.is_active.is_(True))
+            .first()
+        )
+        if org is None:
+            raise SystemExit(f"Active organization with slug '{args.org_slug}' not found.")
+        summary = seed_demo_fleet(db, organization_id=org.id)
         print(
-            f"Demo fleet initialization complete: "
+            f"Demo fleet initialization complete for org '{org.slug}': "
             f"{summary['created']} created, {summary['skipped']} skipped."
         )
     finally:

@@ -21,7 +21,7 @@ import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -45,7 +45,9 @@ from src.auth.deps import (
 )
 from src.auth.routes import router as auth_router
 from src.db import crud
+from src.db.models import Machine, SecurityAuditEvent
 from src.db.session import Base, engine, get_db
+from src.orgs.routes import router as orgs_router
 from src.models.artifacts import resolve_model_dir
 from src.models.explain import build_explainer, explainer_method, top_contributing_factors
 from src.models.promote import (
@@ -185,6 +187,7 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-CSRF-Token"],
 )
 app.include_router(auth_router)
+app.include_router(orgs_router)
 
 
 # ---------------------------------------------------------------------------
@@ -279,11 +282,22 @@ class PredictionHistoryPage(BaseModel):
     items: list[PredictionHistoryItem]
 
 
+class MachineCreateRequest(BaseModel):
+    machine_id: str = Field(..., min_length=1, max_length=64, examples=["M-1024"])
+    dataset: Literal["cmapss", "ai4i"]
+    name: Optional[str] = Field(default=None, max_length=128)
+    machine_type: Optional[str] = Field(default=None, max_length=64)
+
+
 class MachineRecord(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    organization_id: int
     machine_id: str
     dataset: str
+    name: Optional[str] = None
+    machine_type: Optional[str] = None
+    is_archived: bool = False
     latest_failure_probability: Optional[float]
     latest_health_status: Optional[str]
     latest_is_anomaly: Optional[bool]
@@ -367,8 +381,12 @@ def _record_to_item(r) -> PredictionHistoryItem:
 def _machine_to_record(m) -> MachineRecord:
     rul_method, rul_unit = _rul_metadata_for_dataset(m.dataset)
     return MachineRecord(
+        organization_id=m.organization_id,
         machine_id=m.machine_id,
         dataset=m.dataset,
+        name=m.name,
+        machine_type=m.machine_type,
+        is_archived=bool(m.is_archived),
         latest_failure_probability=m.latest_failure_probability,
         latest_health_status=m.latest_health_status,
         latest_is_anomaly=m.latest_is_anomaly,
@@ -383,10 +401,45 @@ def _machine_to_record(m) -> MachineRecord:
     )
 
 
+def _require_registered_machine_for_prediction(
+    db: Session,
+    *,
+    organization_id: int,
+    machine_id: str,
+    expected_dataset: str,
+) -> Machine:
+    """Validate that the target machine is registered in the org, active, and matches dataset."""
+    machine = crud.get_machine_by_id(
+        db,
+        organization_id=organization_id,
+        machine_id=machine_id,
+    )
+    if machine is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Machine '{machine_id}' is not registered in this organization",
+        )
+    if machine.is_archived:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Machine '{machine_id}' is archived and cannot accept predictions",
+        )
+    if machine.dataset != expected_dataset:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Machine '{machine_id}' is registered for dataset '{machine.dataset}', "
+                f"not '{expected_dataset}'"
+            ),
+        )
+    return machine
+
+
 def _persist_prediction(
     db: Session,
     *,
-    machine_id: str,
+    organization_id: int,
+    machine: Machine,
     dataset: str,
     failure_probability: float,
     health_status: str,
@@ -397,9 +450,9 @@ def _persist_prediction(
     model_name: Optional[str],
     shap_factors: list[dict],
     input_features: Optional[dict],
+    submitted_by_user_id: Optional[int] = None,
 ) -> int:
     """Write machine snapshot + prediction record inside one transaction."""
-    machine = crud.get_or_create_machine(db, machine_id=machine_id, dataset=dataset)
     crud.update_machine_snapshot(
         db,
         machine,
@@ -411,6 +464,7 @@ def _persist_prediction(
     )
     record = crud.create_prediction_record(
         db,
+        organization_id=organization_id,
         machine=machine,
         dataset=dataset,
         failure_probability=failure_probability,
@@ -422,6 +476,7 @@ def _persist_prediction(
         model_name=model_name,
         shap_factors=shap_factors,
         input_features=input_features,
+        submitted_by_user_id=submitted_by_user_id,
     )
     db.commit()
     db.refresh(record)
@@ -432,11 +487,20 @@ def run_ai4i_inference_and_persist(
     reading: AI4IReading,
     db: Session,
     *,
+    organization_id: int,
+    submitted_by_user_id: Optional[int] = None,
     is_sample: bool = False,
 ) -> AI4IPredictionResponse:
     """Run AI4I inference, apply configured threshold, compute heuristic RUL, and persist."""
     if not _state.get("ai4i_ready"):
         raise HTTPException(503, "AI4I models not loaded. Run python run_pipeline_ai4i.py first.")
+
+    machine = _require_registered_machine_for_prediction(
+        db,
+        organization_id=organization_id,
+        machine_id=reading.machine_id,
+        expected_dataset="ai4i",
+    )
 
     row = {
         "air_temp_k": reading.air_temp_k,
@@ -479,7 +543,8 @@ def run_ai4i_inference_and_persist(
 
     pred_id = _persist_prediction(
         db,
-        machine_id=reading.machine_id,
+        organization_id=organization_id,
+        machine=machine,
         dataset="ai4i",
         failure_probability=round(prob, 4),
         health_status=status,
@@ -490,6 +555,7 @@ def run_ai4i_inference_and_persist(
         model_name=model_name,
         shap_factors=factors,
         input_features=row,
+        submitted_by_user_id=submitted_by_user_id,
     )
 
     return AI4IPredictionResponse(
@@ -623,9 +689,22 @@ _STAGE06C_UNAVAILABLE_DETAIL = (
 )
 
 
-def run_cmapss_inference_and_persist(reading: SensorReading, db: Session) -> PredictionResponse:
+def run_cmapss_inference_and_persist(
+    reading: SensorReading,
+    db: Session,
+    *,
+    organization_id: int,
+    submitted_by_user_id: Optional[int] = None,
+) -> PredictionResponse:
     if not _state.get("ready"):
         raise HTTPException(503, "Models not loaded. Run python run_pipeline.py first.")
+
+    machine = _require_registered_machine_for_prediction(
+        db,
+        organization_id=organization_id,
+        machine_id=reading.machine_id,
+        expected_dataset="cmapss",
+    )
 
     clf_features = _state["clf_features"]
     missing = [f for f in clf_features if f not in reading.features]
@@ -655,7 +734,8 @@ def run_cmapss_inference_and_persist(reading: SensorReading, db: Session) -> Pre
 
     pred_id = _persist_prediction(
         db,
-        machine_id=reading.machine_id,
+        organization_id=organization_id,
+        machine=machine,
         dataset="cmapss",
         failure_probability=round(prob, 4),
         health_status=status,
@@ -666,6 +746,7 @@ def run_cmapss_inference_and_persist(reading: SensorReading, db: Session) -> Pre
         model_name=model_name,
         shap_factors=factors,
         input_features=reading.features,
+        submitted_by_user_id=submitted_by_user_id,
     )
 
     return PredictionResponse(
@@ -689,40 +770,111 @@ def run_cmapss_inference_and_persist(reading: SensorReading, db: Session) -> Pre
     )
 
 
-@app.post("/predict", response_model=PredictionResponse)
-def predict(
-    reading: SensorReading,
-    _csrf_ctx: AuthContext = Depends(require_csrf),
+@app.post("/machines", response_model=MachineRecord, status_code=201)
+def register_machine(
+    payload: MachineCreateRequest,
+    ctx: AuthContext = Depends(require_csrf),
     _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
     db: Session = Depends(get_db),
 ):
-    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
+    """Register a machine within the caller's active organization (ADMIN/ENGINEER)."""
+    existing = crud.get_machine_by_id(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=payload.machine_id,
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Machine '{payload.machine_id}' already exists in this organization",
+        )
+    machine = crud.create_machine(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=payload.machine_id,
+        dataset=payload.dataset,
+        name=payload.name,
+        machine_type=payload.machine_type,
+        created_by_user_id=ctx.user.id,
+    )
+    db.flush()
+    db.add(
+        SecurityAuditEvent(
+            event_type="machine_registered",
+            actor_user_id=ctx.user.id,
+            organization_id=ctx.organization.id,
+            target_type="machine",
+            target_id=payload.machine_id,
+            details={"dataset": payload.dataset},
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+    db.refresh(machine)
+    return _machine_to_record(machine)
+
+
+@app.post("/predict", response_model=PredictionResponse)
+def predict(
+    reading: SensorReading,
+    ctx: AuthContext = Depends(require_csrf),
+    _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
+    db: Session = Depends(get_db),
+):
+    return run_cmapss_inference_and_persist(
+        reading,
+        db,
+        organization_id=ctx.organization.id,
+        submitted_by_user_id=ctx.user.id,
+    )
 
 
 @app.post("/predict/ai4i", response_model=AI4IPredictionResponse)
 def predict_ai4i(
     reading: AI4IReading,
-    _csrf_ctx: AuthContext = Depends(require_csrf),
+    ctx: AuthContext = Depends(require_csrf),
     _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
     db: Session = Depends(get_db),
 ):
-    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
+    return run_ai4i_inference_and_persist(
+        reading,
+        db,
+        organization_id=ctx.organization.id,
+        submitted_by_user_id=ctx.user.id,
+    )
 
 
 # ---------------------------------------------------------------------------
-# /machines — protected & fail-closed until Stage 06C organization isolation
+# /machines — read-only organization-scoped machine listing
 # ---------------------------------------------------------------------------
 @app.get("/machines")
 def list_machines(
-    _ctx: AuthContext = Depends(require_auth),
+    ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    """Protected fleet endpoint; fails closed until Stage 06C tenant isolation."""
-    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
+    """Read-only organization-scoped machine summary for the dashboard."""
+    machines, total = crud.get_machine_list(
+        db,
+        organization_id=ctx.organization.id,
+        page=1,
+        page_size=50,
+    )
+    items = []
+    for m in machines:
+        rec = _machine_to_record(m).model_dump()
+        rec["health_status"] = rec["latest_health_status"]
+        rec["failure_probability"] = rec["latest_failure_probability"]
+        rec["is_anomaly"] = rec["latest_is_anomaly"]
+        rec["estimated_rul_cycles"] = rec["latest_rul_cycles"]
+        items.append(rec)
+    return {
+        "total": total,
+        "machines": items,
+    }
 
 
 # ---------------------------------------------------------------------------
-# Prediction history endpoints (protected & fail-closed until Stage 06C)
+# Prediction history endpoints (organization-scoped, read-only)
 # ---------------------------------------------------------------------------
 @app.get("/history", response_model=PredictionHistoryPage)
 def get_history(
@@ -735,10 +887,26 @@ def get_history(
     since_hours: Optional[int] = Query(None, ge=1, description="Only predictions in the last N hours"),
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(20, ge=1, le=200, description="Items per page"),
-    _ctx: AuthContext = Depends(require_auth),
+    ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
+    records, total = crud.get_prediction_history(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=machine_id,
+        dataset=dataset,
+        health_status=health_status,
+        is_anomaly=is_anomaly,
+        since_hours=since_hours,
+        page=page,
+        page_size=page_size,
+    )
+    return PredictionHistoryPage(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_record_to_item(r) for r in records],
+    )
 
 
 @app.get("/history/{machine_id}", response_model=PredictionHistoryPage)
@@ -746,14 +914,33 @@ def get_machine_history(
     machine_id: str,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
-    _ctx: AuthContext = Depends(require_auth),
+    ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
+    machine = crud.get_machine_by_id(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=machine_id,
+    )
+    if machine is None:
+        raise HTTPException(status_code=404, detail=f"Machine '{machine_id}' not found")
+    records, total = crud.get_prediction_history(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=machine_id,
+        page=page,
+        page_size=page_size,
+    )
+    return PredictionHistoryPage(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_record_to_item(r) for r in records],
+    )
 
 
 # ---------------------------------------------------------------------------
-# DB-backed machine registry endpoints (protected & fail-closed until Stage 06C)
+# DB-backed machine registry endpoints (organization-scoped, read-only)
 # ---------------------------------------------------------------------------
 @app.get("/machines/db", response_model=MachineListPage)
 def list_machines_db(
@@ -761,16 +948,36 @@ def list_machines_db(
     dataset: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
-    _ctx: AuthContext = Depends(require_auth),
+    ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
+    machines, total = crud.get_machine_list(
+        db,
+        organization_id=ctx.organization.id,
+        health_status=health_status,
+        dataset=dataset,
+        page=page,
+        page_size=page_size,
+    )
+    return MachineListPage(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_machine_to_record(m) for m in machines],
+    )
 
 
 @app.get("/machines/db/{machine_id}", response_model=MachineRecord)
 def get_machine_db(
     machine_id: str,
-    _ctx: AuthContext = Depends(require_auth),
+    ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    raise HTTPException(status_code=503, detail=_STAGE06C_UNAVAILABLE_DETAIL)
+    machine = crud.get_machine_by_id(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=machine_id,
+    )
+    if machine is None:
+        raise HTTPException(status_code=404, detail=f"Machine '{machine_id}' not found")
+    return _machine_to_record(machine)
