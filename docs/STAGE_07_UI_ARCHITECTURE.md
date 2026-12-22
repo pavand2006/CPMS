@@ -217,3 +217,13 @@
 - **Transitional Views Remaining in `legacy_compat.js`**: `#predictions`, `#history`, `#analytics`, `#organization`, `#account`.
 - **Deferred Stage 07G Refinements**: Balanced 5-card KPI grid, sans-serif KPI numerals, `Low Risk` badge terminology, secondary button prominence, final responsive/WCAG AA polish, and demo organization branding.
 - **Verification**: `90 passed, 0 failed, 0 skipped` (`pytest tests/ -v`), `28/28` disposable-DB live integration passed, `46/46` original manual acceptance passed, `20/20` targeted manual acceptance passed, `3/3` visual review accepted; artifact and `pdm_local.db` checksum reconciliation verified.
+
+---
+
+## Stage 07E.1 Implementation Status (Manual Prediction Workspace)
+
+- **Incremental Stage 07E Plan**: `07E.1` Manual Prediction Workspace (current) -> `07E.2` Prediction History -> `07E.3` ML Analytics.
+- **Dedicated View & Styles**: `#predictions` -> `dashboard/static/js/views/predictions.js` and `dashboard/static/css/predictions.css`.
+- **Reusable SHAP Component**: `dashboard/static/js/components/shap_chart.js` (signed zero-baseline bar chart, deterministic `|value|` ordering, table alternative, explicit `shap_tree_explainer` vs. `fallback_feature_importance` vs. unavailable distinction, non-causal disclaimer).
+- **Backend Extension**: Additive `feature_count` and ordered `feature_names` on `GET /models/info` in `src/serving/main.py`.
+- **Verification**: `92 passed, 0 failed, 0 skipped` (`pytest tests/ -v`), `22/22` disposable-DB live HTTP integration passed, large-fleet (`205` active) pagination verified, `40/40` manual browser acceptance passed; `stage07e1_integration.py` kept outside repository in scratch.

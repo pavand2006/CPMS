@@ -10,6 +10,7 @@ import { mountLegacyCompatView } from "./views/legacy_compat.js";
 import { mountMachineDetailView } from "./views/machine_detail.js";
 import { mountMachinesView } from "./views/machines.js";
 import { mountOverviewView } from "./views/overview.js";
+import { mountPredictionsView } from "./views/predictions.js";
 
 setCsrfProvider(() => getState().csrfToken);
 
@@ -163,6 +164,9 @@ function mountCurrentRoute() {
   }
   if (activeRouteState.name === "machine") {
     return mountMachineDetailView(root, activeRouteState.param);
+  }
+  if (activeRouteState.name === "predictions") {
+    return mountPredictionsView(root);
   }
 
   return mountLegacyCompatView(root, {

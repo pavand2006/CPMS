@@ -928,6 +928,8 @@ def models_info(_ctx: AuthContext = Depends(require_auth)):
             "failure_classifier": _state.get("clf_name"),
             "classification_threshold": _state.get("cmapss_threshold"),
             "threshold_source": _state.get("cmapss_threshold_source"),
+            "feature_count": len(_state.get("clf_features") or []),
+            "feature_names": list(_state.get("clf_features") or []),
             "rul_regressor": type(_state["rul_model"]).__name__,
             "rul_provenance": "trained_xgb_regressor (target capped at 130 cycles)",
             "anomaly_detector": type(_state["iso"]).__name__,
@@ -945,6 +947,8 @@ def models_info(_ctx: AuthContext = Depends(require_auth)):
             "failure_classifier": _state.get("ai4i_clf_name"),
             "classification_threshold": _state.get("ai4i_threshold"),
             "threshold_source": _state.get("ai4i_threshold_source"),
+            "feature_count": len(_state.get("ai4i_clf_features") or []),
+            "feature_names": list(_state.get("ai4i_clf_features") or []),
             "rul_regressor": None,
             "rul_provenance": "unvalidated_linear_heuristic (no trained AI4I RUL model)",
             "anomaly_detector": (
