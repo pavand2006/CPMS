@@ -30,6 +30,12 @@ from src.models.evaluation import (
 )
 from src.models.train_anomaly import train_isolation_forest as train_cmapss_iso
 from src.models.train_anomaly_ai4i import train_isolation_forest as train_ai4i_iso
+from src.models.optimize import (
+    bootstrap_ci,
+    compute_class_pos_weight,
+    optimize_threshold_on_validation,
+    write_freeze_manifest,
+)
 
 
 def _synthetic_cmapss(n_units: int = 10, cycles_per_unit: int = 20) -> pd.DataFrame:
@@ -249,6 +255,55 @@ def test_stage05a_candidate_artifacts_checksum_verified_if_present():
             pytest.skip(f"Candidate artifacts not generated at {d}")
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
         for fname, info in meta["artifacts"].items():
+            assert sha256_file(d / fname) == info["sha256"]
+            if fname.endswith(".joblib"):
+                joblib.load(d / fname)
+
+
+def test_training_only_class_weight_and_threshold_selection():
+    y_tr = np.array([0, 0, 0, 0, 1])
+    assert compute_class_pos_weight(y_tr) == pytest.approx(4.0)
+
+    y_val = np.array([0, 0, 0, 0, 1, 1, 1, 1])
+    probs = np.array([0.1, 0.2, 0.6, 0.65, 0.72, 0.75, 0.8, 0.9])
+    res = optimize_threshold_on_validation(y_val, probs, min_f1_gain=0.005)
+    assert res["selected_threshold"] == 0.7
+    assert res["selected_metrics"]["f1"] == 1.0
+
+    # When no threshold beats default by min_f1_gain, retain 0.50
+    probs_tie = np.array([0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9])
+    res_tie = optimize_threshold_on_validation(y_val, probs_tie, min_f1_gain=0.005)
+    assert res_tie["selected_threshold"] == 0.5
+
+
+def test_freeze_manifest_and_bootstrap_ci(tmp_path):
+    (tmp_path / "dummy.joblib").write_bytes(b"artifact")
+    manifest_path = write_freeze_manifest(
+        tmp_path,
+        dataset_name="test",
+        selection_summary={"selected_classifier": "baseline_xgboost"},
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert "dummy.joblib" in manifest["frozen_artifacts"]
+    assert manifest["frozen_artifacts"]["dummy.joblib"]["sha256"] == sha256_file(tmp_path / "dummy.joblib")
+
+    df = pd.DataFrame({"unit_number": [1, 1, 2, 2, 3, 3], "val": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]})
+    ci = bootstrap_ci(df, lambda d: float(d["val"].mean()), group_col="unit_number", n_bootstrap=50, seed=42)
+    assert ci["ci_95_low"] <= ci["mean"] <= ci["ci_95_high"]
+    assert ci["resampling_unit"] == "unit_number"
+
+
+def test_stage05b_frozen_candidates_checksum_verified_if_present():
+    cand_dirs = [
+        Path("runtime_artifacts/candidates/stage05b/models"),
+        Path("runtime_artifacts/candidates/stage05b/models_ai4i"),
+    ]
+    for d in cand_dirs:
+        manifest_file = d / "freeze_manifest.json"
+        if not manifest_file.exists():
+            pytest.skip(f"Stage 05B artifacts not generated at {d}")
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        for fname, info in manifest["frozen_artifacts"].items():
             assert sha256_file(d / fname) == info["sha256"]
             if fname.endswith(".joblib"):
                 joblib.load(d / fname)

@@ -124,6 +124,14 @@ pytest tests/ -v
 - **AI4I 2020:** Uses a deterministic `70/15/15` stratified train/validation/test split (`seed=42`); `UDI`, `Product ID`, `Type`, `machine_failure`, and failure subtypes (`TWF`, `HDF`, `PWF`, `OSF`, `RNF`) are excluded from features. Isolation Forest fits strictly on non-failed training rows. The 15% test split is reserved behind `--evaluate-test`.
 - **Known Limitations:** Anomaly evaluation uses failure labels as proxy ground truth (no independently annotated anomaly labels exist). AI4I has no time-series RUL target (`/predict/ai4i` returns an unvalidated linear tool-wear heuristic).
 
+### Stage 05B Optimization & Independent Test Evaluation
+Run controlled Optuna tuning (`56` total trials across 5 studies, `n_jobs=2`), validation threshold selection, candidate freeze, and single-shot independent test evaluation:
+```bash
+python run_stage05b.py
+```
+- **C-MAPSS Frozen Candidate (`baseline_xgboost`, threshold `0.50`; `tuned_xgb_regressor` RUL):** Official `test_FD001.txt` (100 engines) terminal RUL capped(130) `MAE = 10.835`, `RMSE = 14.875`, `R² = 0.8663`, `NASA Score = 402.61`; terminal classification `F1 = 0.8800`, `ROC-AUC = 0.9867`.
+- **AI4I 2020 Frozen Candidate (`tuned_lightgbm`, threshold `0.70`):** Reserved 1,500-row test split (51 positives) `F1 = 0.8600`, `Precision = 0.8776`, `Recall = 0.8431`, `ROC-AUC = 0.9901`.
+
 ### Dependency Management & Model Compatibility
 - **`requirements.txt`** pins all direct dependencies; **`constraints.txt`** records the resolved transitive dependency tree (`Python 3.11.18`, macOS `arm64`).
 - **Model Artifact Compatibility:** `.joblib` artifacts are sensitive to `scikit-learn`, `xgboost`, and `numpy` versions. Always retrain or verify artifacts against `training_metadata.json` when upgrading ML dependencies.
