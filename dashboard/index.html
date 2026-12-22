@@ -77,6 +77,7 @@
   .dot.hi { background: var(--risk-high); box-shadow: 0 0 6px var(--risk-high); }
   .dot.mod { background: var(--risk-mod); }
   .dot.ok { background: var(--risk-ok); }
+  .dot.dim { background: var(--text-dim); }
   .machine-row .id { font-family: var(--mono); font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .machine-row .sample-tag { font-size: 10px; color: var(--text-dim); background: var(--panel); border: 1px solid var(--border); padding: 1px 5px; border-radius: 4px; flex-shrink: 0; }
   .machine-row .pct { margin-left: auto; font-family: var(--mono); font-size: 12px; color: var(--text-dim); flex-shrink: 0; }
@@ -95,10 +96,12 @@
   .status-pill.hi { background: var(--risk-high-bg); color: var(--risk-high); }
   .status-pill.mod { background: var(--risk-mod-bg); color: var(--risk-mod); }
   .status-pill.ok { background: var(--risk-ok-bg); color: var(--risk-ok); }
+  .status-pill.dim { background: var(--panel-raised); color: var(--text-dim); border: 1px solid var(--border); }
   .status-pill .dot { width: 6px; height: 6px; }
   .status-pill.hi .dot { background: var(--risk-high); }
   .status-pill.mod .dot { background: var(--risk-mod); }
   .status-pill.ok .dot { background: var(--risk-ok); }
+  .status-pill.dim .dot { background: var(--text-dim); }
 
   /* ---- Alerts Section ---- */
   .alerts-container { margin-bottom: 20px; }
@@ -137,6 +140,7 @@
   .card .value.hi { color: var(--risk-high); }
   .card .value.mod { color: var(--risk-mod); }
   .card .value.ok { color: var(--risk-ok); }
+  .card .value.dim { color: var(--text-dim); }
   .card .unit { font-size: 12.5px; color: var(--text-dim); font-weight: 400; margin-left: 4px; }
   .card .sub { font-size: 11.5px; color: var(--text-dim); margin-top: 6px; }
 
@@ -168,6 +172,7 @@
   .action-banner.hi { background: var(--risk-high-bg); color: var(--risk-high); }
   .action-banner.mod { background: var(--risk-mod-bg); color: var(--risk-mod); }
   .action-banner.ok { background: var(--risk-ok-bg); color: var(--risk-ok); }
+  .action-banner.dim { background: var(--panel-raised); color: var(--text-dim); border: 1px solid var(--border); }
 
   /* ---- Interactive Panel ---- */
   .interactive-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-top: 16px; margin-bottom: 16px; min-width: 0; }
@@ -306,7 +311,16 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
+function hasPredictions(m) {
+  if (!m) return false;
+  const count = Number(m.prediction_count ?? 0);
+  const status = m.health_status ?? m.latest_health_status;
+  const prob = m.failure_probability ?? m.latest_failure_probability;
+  return (count > 0 || prob != null) && status != null;
+}
+
 function riskClass(status) {
+  if (!status || status === "NOT EVALUATED") return "dim";
   if (status === "HIGH RISK") return "hi";
   if (status === "MODERATE RISK") return "mod";
   return "ok";
@@ -341,8 +355,12 @@ function renderSidebar() {
     btn.className = `machine-row ${m.machine_id === activeId ? "active" : ""}`;
     btn.addEventListener("click", () => selectMachine(m.machine_id));
 
+    const evaluated = hasPredictions(m);
+    const statusVal = evaluated ? (m.health_status ?? m.latest_health_status) : null;
+    const probVal = evaluated ? (m.failure_probability ?? m.latest_failure_probability) : null;
+
     const dot = document.createElement("div");
-    dot.className = `dot ${riskClass(m.health_status)}`;
+    dot.className = `dot ${riskClass(statusVal)}`;
     btn.appendChild(dot);
 
     const idEl = document.createElement("div");
@@ -359,7 +377,7 @@ function renderSidebar() {
 
     const pct = document.createElement("div");
     pct.className = "pct";
-    pct.textContent = m.failure_probability != null ? `${(m.failure_probability * 100).toFixed(1)}%` : "—";
+    pct.textContent = probVal != null ? `${(probVal * 100).toFixed(1)}%` : "—";
     btn.appendChild(pct);
 
     listEl.appendChild(btn);
@@ -647,12 +665,15 @@ function renderMain() {
   const m = fleet.find(x => x.machine_id === activeId);
 
   if (!m) {
+    const emptyPrompt = canWriteOperations()
+      ? "Your organization has no registered machines yet. Register your first machine below to begin monitoring and running predictions."
+      : "Your organization has no registered machines yet. Your role has read-only access; ask an organization ADMIN or ENGINEER to register machines.";
     mainEl.innerHTML = `
       <div class="empty-state">
-        <h2>No Stored Machine Predictions Yet</h2>
-        <p>The database currently contains zero machine records. Run the demonstration fleet initializer (<code>python -m src.serving.demo_fleet</code>) or submit a manual sensor reading below.</p>
+        <h2>Welcome to CPMS</h2>
+        <p>${escapeHtml(emptyPrompt)}</p>
       </div>
-      ${buildInteractiveFormHtml("M-DEMO-1")}
+      ${buildInteractiveFormHtml("M-NEW-01")}
       ${buildHistoryAndMetricsHtml(null)}
     `;
     bindSharedEvents(null);
@@ -661,23 +682,30 @@ function renderMain() {
     return;
   }
 
-  const rc = riskClass(m.health_status);
-  const pct = m.failure_probability != null ? (m.failure_probability * 100).toFixed(1) : "0.0";
-  const pctClamped = Math.min(Math.max(Number(pct) || 0, 0), 100);
-  const rulVal = m.estimated_rul_cycles != null ? Number(m.estimated_rul_cycles).toFixed(1) : "—";
+  const evaluated = hasPredictions(m);
+  const statusText = evaluated ? (m.health_status ?? m.latest_health_status) : "Not Evaluated";
+  const rc = evaluated ? riskClass(statusText) : "dim";
+  const probVal = evaluated ? (m.failure_probability ?? m.latest_failure_probability) : null;
+  const pct = probVal != null ? (probVal * 100).toFixed(1) : "—";
+  const pctClamped = probVal != null ? Math.min(Math.max(Number(pct) || 0, 0), 100) : 0;
+  const rulRaw = evaluated ? (m.estimated_rul_cycles ?? m.latest_rul_cycles) : null;
+  const rulVal = rulRaw != null ? Number(rulRaw).toFixed(1) : "—";
   const heuristic = isHeuristicRul(m);
   const rulLabel = heuristic
     ? "Estimated remaining life (unvalidated heuristic)"
     : "Estimated remaining useful life";
-  const rulUnitText = m.estimated_rul_cycles != null
+  const rulUnitText = rulRaw != null
     ? (heuristic ? "heuristic est." : "cycles")
     : "";
-  const rulSubNote = heuristic
-    ? "Linear tool-wear heuristic (not a trained RUL model)"
-    : "Trained XGBoost RUL regressor";
-  const anomalyScore = m.anomaly_score != null ? Number(m.anomaly_score).toFixed(3) : "—";
-  const factors = m.top_contributing_factors || [];
-  const subLabel = `${m.is_sample ? "Demonstration Fleet" : "Stored Prediction Snapshot"} \u2022 Dataset: ${escapeHtml(m.dataset || "ai4i")}`;
+  const rulSubNote = !evaluated
+    ? "Run inference to generate estimate"
+    : (heuristic
+      ? "Linear tool-wear heuristic (not a trained RUL model)"
+      : "Trained XGBoost RUL regressor");
+  const anomalyScore = evaluated && m.anomaly_score != null ? Number(m.anomaly_score).toFixed(3) : "—";
+  const isAnom = evaluated && Boolean(m.is_anomaly ?? m.latest_is_anomaly);
+  const factors = evaluated ? (m.top_contributing_factors || []) : [];
+  const subLabel = `${m.is_sample ? "Demonstration Fleet" : (evaluated ? "Stored Prediction Snapshot" : "Registered Machine (Not Evaluated)")} \u2022 Dataset: ${escapeHtml(m.dataset || "ai4i")}`;
 
   mainEl.innerHTML = `
     <div class="main-top">
@@ -685,7 +713,7 @@ function renderMain() {
         <div class="id">${escapeHtml(m.machine_id)}</div>
         <div class="sub">${subLabel}</div>
       </div>
-      <div class="status-pill ${rc}"><span class="dot"></span>${escapeHtml(m.health_status)}</div>
+      <div class="status-pill ${rc}"><span class="dot"></span>${escapeHtml(statusText)}</div>
     </div>
 
     <div class="alerts-container" id="alertsSection"></div>
@@ -693,9 +721,9 @@ function renderMain() {
     <div class="grid">
       <div class="card">
         <div class="label">Model-estimated risk score</div>
-        <div class="value ${rc}">${escapeHtml(pct)}<span class="unit">%</span></div>
-        <div class="bar-track"><div class="bar-fill" style="width:${pctClamped}%; background: var(--risk-${rc === "hi" ? "high" : rc === "mod" ? "mod" : "ok"})"></div></div>
-        <div class="sub">Threshold: ${m.classification_threshold != null ? escapeHtml((m.classification_threshold * 100).toFixed(0) + "%") : "50%"} &bull; ${m.predicted_failure ? "Failure Predicted" : "Below Threshold"}</div>
+        <div class="value ${rc}">${escapeHtml(pct)}${probVal != null ? '<span class="unit">%</span>' : ""}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pctClamped}%; background: var(--risk-${rc === "hi" ? "high" : rc === "mod" ? "mod" : rc === "ok" ? "ok" : "dim"})"></div></div>
+        <div class="sub">${evaluated ? `Threshold: ${m.classification_threshold != null ? escapeHtml((m.classification_threshold * 100).toFixed(0) + "%") : "50%"} &bull; ${m.predicted_failure ? "Failure Predicted" : "Below Threshold"}` : "No predictions recorded yet"}</div>
       </div>
       <div class="card">
         <div class="label">${rulLabel}</div>
@@ -704,8 +732,8 @@ function renderMain() {
       </div>
       <div class="card">
         <div class="label">Anomaly status</div>
-        <div class="value ${m.is_anomaly ? "mod" : "ok"}">${m.is_anomaly ? "Flagged" : "Normal"}</div>
-        <div class="sub">score ${escapeHtml(anomalyScore)}</div>
+        <div class="value ${!evaluated ? "dim" : (isAnom ? "mod" : "ok")}">${!evaluated ? "Not Evaluated" : (isAnom ? "Flagged" : "Normal")}</div>
+        <div class="sub">${evaluated ? `score ${escapeHtml(anomalyScore)}` : "No predictions recorded yet"}</div>
       </div>
     </div>
 
@@ -717,14 +745,16 @@ function renderMain() {
       <div id="shapFactorsContainer"></div>
     </div>
 
-    <div class="action-banner ${rc}">${escapeHtml(m.recommended_action || "No action required.")}</div>
+    <div class="action-banner ${rc}">${escapeHtml(evaluated ? (m.recommended_action || "No action required.") : "Not Evaluated — Submit sensor telemetry below to run the first prediction.")}</div>
 
     ${buildInteractiveFormHtml(m.machine_id)}
     ${buildHistoryAndMetricsHtml(m.machine_id)}
   `;
 
   const shapContainer = document.getElementById("shapFactorsContainer");
-  if (factors.length === 0) {
+  if (!evaluated) {
+    shapContainer.innerHTML = `<div style="color:var(--text-dim); font-size:12px;">No predictions recorded yet. Run manual inference below to generate SHAP factors.</div>`;
+  } else if (factors.length === 0) {
     shapContainer.innerHTML = `<div style="color:var(--text-dim); font-size:12px;">No SHAP explanation features stored for this record.</div>`;
   } else {
     factors.forEach(f => {
@@ -1090,6 +1120,32 @@ async function loadAdminPanel() {
   }
 }
 
+function renderApiErrorState(title, message, showRetry = true) {
+  const mainEl = document.getElementById("main");
+  mainEl.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.style.cssText = "padding: 40px; text-align: center;";
+
+  const h2 = document.createElement("h2");
+  h2.style.cssText = "color:var(--risk-high); margin-bottom: 12px;";
+  h2.textContent = title;
+
+  const p = document.createElement("p");
+  p.style.cssText = "color:var(--text-dim); margin-bottom: 20px;";
+  p.textContent = message;
+
+  wrap.append(h2, p);
+  if (showRetry) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-predict";
+    btn.textContent = "Retry Connection";
+    btn.addEventListener("click", tryLoadLive);
+    wrap.appendChild(btn);
+  }
+  mainEl.appendChild(wrap);
+}
+
 async function tryLoadLive() {
   try {
     const meRes = await fetch(`${API_BASE}/auth/me`, {
@@ -1100,7 +1156,15 @@ async function tryLoadLive() {
       window.location.assign("/login");
       return;
     }
-    if (!meRes.ok) throw new Error(`Auth check failed (${meRes.status})`);
+    if (meRes.status === 403) {
+      const errBody = await meRes.json().catch(() => ({}));
+      renderApiErrorState("Access Denied (HTTP 403)", errBody.detail || "You do not have permission to access this workspace.", false);
+      return;
+    }
+    if (!meRes.ok) {
+      renderApiErrorState(`Server Error (HTTP ${meRes.status})`, `Authentication service returned HTTP ${meRes.status}.`, true);
+      return;
+    }
     currentAuth = await meRes.json();
     document.getElementById("userName").textContent = currentAuth.full_name;
     document.getElementById("userOrg").textContent =
@@ -1135,7 +1199,10 @@ async function tryLoadLive() {
     }
 
     const health = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(3000) });
-    if (!health.ok) throw new Error("API health check failed");
+    if (!health.ok) {
+      renderApiErrorState(`Server Error (HTTP ${health.status})`, "API health check returned an unexpected status.", true);
+      return;
+    }
 
     const mRes = await fetch(`${API_BASE}/machines`, {
       credentials: "same-origin",
@@ -1145,34 +1212,27 @@ async function tryLoadLive() {
       window.location.assign("/login");
       return;
     }
-    if (!mRes.ok) throw new Error(`HTTP ${mRes.status} from /machines`);
+    if (mRes.status === 403) {
+      const errBody = await mRes.json().catch(() => ({}));
+      renderApiErrorState("Access Denied (HTTP 403)", errBody.detail || "You do not have permission to view machines in this organization.", false);
+      return;
+    }
+    if (!mRes.ok) {
+      const errBody = await mRes.json().catch(() => ({}));
+      renderApiErrorState(`Server Error (HTTP ${mRes.status})`, errBody.detail || `Backend returned HTTP ${mRes.status} from /machines.`, true);
+      return;
+    }
     const data = await mRes.json();
     fleet = Array.isArray(data) ? data : (Array.isArray(data.machines) ? data.machines : []);
     activeId = fleet.length > 0 ? fleet[0].machine_id : null;
     renderSidebar();
     renderMain();
   } catch (e) {
-    const mainEl = document.getElementById("main");
-    mainEl.innerHTML = "";
-    const wrap = document.createElement("div");
-    wrap.style.cssText = "padding: 40px; text-align: center;";
-
-    const h2 = document.createElement("h2");
-    h2.style.cssText = "color:var(--risk-high); margin-bottom: 12px;";
-    h2.textContent = "Failed to connect to Predictive Maintenance API";
-
-    const p = document.createElement("p");
-    p.style.cssText = "color:var(--text-dim); margin-bottom: 20px;";
-    p.textContent = `Could not connect to ${API_BASE || window.location.origin}: ${e.message}`;
-
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn-predict";
-    btn.textContent = "Retry Connection";
-    btn.addEventListener("click", tryLoadLive);
-
-    wrap.append(h2, p, btn);
-    mainEl.appendChild(wrap);
+    renderApiErrorState(
+      "Failed to connect to Predictive Maintenance API",
+      `Could not connect to ${API_BASE || window.location.origin}: ${e.message}`,
+      true,
+    );
   }
 }
 

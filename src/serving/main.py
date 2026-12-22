@@ -605,7 +605,10 @@ def get_dashboard(
     if resolve_auth_context(db, cpms_session) is None:
         return RedirectResponse(url="/login", status_code=302)
     if DASHBOARD_PATH.exists():
-        return FileResponse(DASHBOARD_PATH, media_type="text/html")
+        resp = FileResponse(DASHBOARD_PATH, media_type="text/html")
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["Pragma"] = "no-cache"
+        return resp
     return {"message": "Predictive Maintenance API", "docs": "/docs"}
 
 

@@ -469,3 +469,43 @@ def test_threshold_separation_and_dashboard_xss_safety(auth_client):
     dash_html = (Path(__file__).resolve().parents[1] / "dashboard" / "index.html").read_text(encoding="utf-8")
     assert "onclick=" not in dash_html
     assert "escapeHtml(" in dash_html
+
+
+def test_dashboard_empty_fleet_and_not_evaluated_machine_contract(auth_client):
+    client, csrf, _ = auth_client
+
+    # Authenticated GET /machines on a fresh organization returns 200 with empty list
+    m_empty = client.get("/machines")
+    assert m_empty.status_code == 200
+    assert m_empty.json() == {"total": 0, "machines": []}
+
+    # Registering a machine with no predictions yet yields null health_status (not HEALTHY)
+    reg = client.post(
+        "/machines",
+        json={"machine_id": "M-FIRST-01", "dataset": "ai4i", "name": "First Machine"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert reg.status_code == 201
+    reg_body = reg.json()
+    assert reg_body["prediction_count"] == 0
+    assert reg_body["latest_health_status"] is None
+    assert reg_body["latest_failure_probability"] is None
+
+    m_after = client.get("/machines")
+    assert m_after.status_code == 200
+    assert m_after.json()["total"] == 1
+    assert m_after.json()["machines"][0]["health_status"] is None
+
+    # Authenticated GET /dashboard serves fresh HTML without stale caching
+    dash_resp = client.get("/dashboard")
+    assert dash_resp.status_code == 200
+    assert "no-store" in dash_resp.headers.get("cache-control", "")
+
+    dash_html = dash_resp.text
+    assert "Welcome to CPMS" in dash_html
+    assert "Your organization has no registered machines yet." in dash_html
+    assert "Not Evaluated" in dash_html
+    assert "Access Denied (HTTP 403)" in dash_html
+    assert "Server Error (HTTP " in dash_html
+    assert "No machine records found in backend" not in dash_html
+    assert "No Stored Machine Predictions Yet" not in dash_html
