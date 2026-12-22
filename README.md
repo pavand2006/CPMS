@@ -132,6 +132,16 @@ python run_stage05b.py
 - **C-MAPSS Frozen Candidate (`baseline_xgboost`, threshold `0.50`; `tuned_xgb_regressor` RUL):** Official `test_FD001.txt` (100 engines) terminal RUL capped(130) `MAE = 10.835`, `RMSE = 14.875`, `R² = 0.8663`, `NASA Score = 402.61`; terminal classification `F1 = 0.8800`, `ROC-AUC = 0.9867`.
 - **AI4I 2020 Frozen Candidate (`tuned_lightgbm`, threshold `0.70`):** Reserved 1,500-row test split (51 positives) `F1 = 0.8600`, `Precision = 0.8776`, `Recall = 0.8431`, `ROC-AUC = 0.9901`.
 
+### Model Promotion, Versioning & Rollback
+- **Active Serving Bundles:** Stage 05B frozen candidates are promoted into `runtime_artifacts/models/` (`stage05b-622eb149`, threshold `0.50`) and `runtime_artifacts/models_ai4i/` (`stage05b-13dbc080`, threshold `0.70`).
+- **Threshold Semantics:** `predicted_failure` uses the model's validated `threshold_config.json` (`0.50` / `0.70`), while `health_status` (`HEALTHY`, `MODERATE RISK`, `HIGH RISK`) remains an operational risk-score tier. Class-weighted classifier outputs represent uncalibrated risk scores rather than calibrated real-world failure probabilities.
+- **Promote / Rollback Commands:**
+  ```bash
+  python -m src.models.promote
+  python -m src.models.promote --rollback runtime_artifacts/backups/<TIMESTAMP>
+  ```
+- **Known Docker Deployment Blocker:** `Dockerfile` currently copies the unverified original `models/` and `models_ai4i/` directories rather than the promoted Stage 05B bundles; update container build/model sync before cloud deployment.
+
 ### Dependency Management & Model Compatibility
 - **`requirements.txt`** pins all direct dependencies; **`constraints.txt`** records the resolved transitive dependency tree (`Python 3.11.18`, macOS `arm64`).
 - **Model Artifact Compatibility:** `.joblib` artifacts are sensitive to `scikit-learn`, `xgboost`, and `numpy` versions. Always retrain or verify artifacts against `training_metadata.json` when upgrading ML dependencies.

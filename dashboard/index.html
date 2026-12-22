@@ -558,9 +558,10 @@ function renderMain() {
 
     <div class="grid">
       <div class="card">
-        <div class="label">Failure probability</div>
+        <div class="label">Model-estimated risk score</div>
         <div class="value ${rc}">${escapeHtml(pct)}<span class="unit">%</span></div>
         <div class="bar-track"><div class="bar-fill" style="width:${pctClamped}%; background: var(--risk-${rc === "hi" ? "high" : rc === "mod" ? "mod" : "ok"})"></div></div>
+        <div class="sub">Threshold: ${m.classification_threshold != null ? escapeHtml((m.classification_threshold * 100).toFixed(0) + "%") : "50%"} &bull; ${m.predicted_failure ? "Failure Predicted" : "Below Threshold"}</div>
       </div>
       <div class="card">
         <div class="label">${rulLabel}</div>
@@ -575,7 +576,10 @@ function renderMain() {
     </div>
 
     <div class="section">
-      <h2>Top contributing factors (SHAP)</h2>
+      <h2>
+        <span>Top contributing factors (SHAP)</span>
+        <span style="font-size:11px; font-weight:400; color:var(--text-dim);">${escapeHtml(m.explanation_method || (factors[0]?.method) || "shap_tree_explainer")}</span>
+      </h2>
       <div id="shapFactorsContainer"></div>
     </div>
 
@@ -746,19 +750,29 @@ async function loadModelMetrics() {
       `).join("");
     };
 
+    const ai4iTest = data.ai4i?.independent_test_metrics?.classifier_test;
+    const cmTestCls = data.cmapss?.independent_test_metrics?.classification_terminal;
+    const cmTestRul = data.cmapss?.independent_test_metrics?.rul_terminal_capped_130;
+
     container.innerHTML = `
       <div class="metrics-summary">
         <div class="metric-card">
           <h4>Active AI4I 2020 Model Stack</h4>
-          <div class="metric-detail">Classifier: <strong>${escapeHtml(data.ai4i?.failure_classifier || "None")}</strong></div>
+          <div class="metric-detail">Version: <strong>${escapeHtml(data.ai4i?.model_version || "unknown")}</strong></div>
+          <div class="metric-detail">Classifier: <strong>${escapeHtml(data.ai4i?.failure_classifier || "None")}</strong> (thr: ${data.ai4i?.classification_threshold ?? "0.5"})</div>
           <div class="metric-detail">Anomaly Detector: <strong>${escapeHtml(data.ai4i?.anomaly_detector || "None")}</strong></div>
-          <div class="metric-detail">Status: <strong style="color:var(--risk-ok);">${data.ai4i?.ready ? "Ready / Loaded" : "Offline"}</strong></div>
+          <div class="metric-detail">RUL: <strong>${escapeHtml(data.ai4i?.rul_provenance || "Heuristic")}</strong></div>
+          <div class="metric-detail">Integrity: <strong style="color:var(--risk-ok);">${data.ai4i?.artifact_integrity?.verified ? "Verified" : "Unverified"}</strong></div>
+          ${ai4iTest ? `<div class="metric-detail" style="color:var(--accent); margin-top:6px;">Indep. Test (1,500 rows, 51 pos): F1=${Number(ai4iTest.f1).toFixed(4)} | AUC=${Number(ai4iTest.roc_auc).toFixed(4)}</div>` : ""}
         </div>
         <div class="metric-card">
           <h4>Active NASA C-MAPSS Model Stack</h4>
-          <div class="metric-detail">Classifier: <strong>${escapeHtml(data.cmapss?.failure_classifier || "None")}</strong></div>
+          <div class="metric-detail">Version: <strong>${escapeHtml(data.cmapss?.model_version || "unknown")}</strong></div>
+          <div class="metric-detail">Classifier: <strong>${escapeHtml(data.cmapss?.failure_classifier || "None")}</strong> (thr: ${data.cmapss?.classification_threshold ?? "0.5"})</div>
           <div class="metric-detail">RUL Regressor: <strong>${escapeHtml(data.cmapss?.rul_regressor || "None")}</strong></div>
           <div class="metric-detail">Anomaly Detector: <strong>${escapeHtml(data.cmapss?.anomaly_detector || "None")}</strong></div>
+          <div class="metric-detail">Integrity: <strong style="color:var(--risk-ok);">${data.cmapss?.artifact_integrity?.verified ? "Verified" : "Unverified"}</strong></div>
+          ${cmTestCls && cmTestRul ? `<div class="metric-detail" style="color:var(--accent); margin-top:6px;">Indep. Test (100 engines): F1=${Number(cmTestCls.f1).toFixed(4)} | RUL MAE=${Number(cmTestRul.mae).toFixed(2)}</div>` : ""}
         </div>
       </div>
 

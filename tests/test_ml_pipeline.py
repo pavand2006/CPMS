@@ -36,6 +36,12 @@ from src.models.optimize import (
     optimize_threshold_on_validation,
     write_freeze_manifest,
 )
+from src.models.explain import FallbackTreeExplainer, explainer_method, top_contributing_factors
+from src.models.promote import (
+    load_threshold_config,
+    promote_candidate_bundles,
+    verify_bundle_integrity,
+)
 
 
 def _synthetic_cmapss(n_units: int = 10, cycles_per_unit: int = 20) -> pd.DataFrame:
@@ -307,3 +313,99 @@ def test_stage05b_frozen_candidates_checksum_verified_if_present():
             assert sha256_file(d / fname) == info["sha256"]
             if fname.endswith(".joblib"):
                 joblib.load(d / fname)
+
+
+def test_threshold_config_validation_and_legacy_fallback(tmp_path):
+    # Legacy dir without freeze_manifest uses 0.50 compatibility default
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    res = load_threshold_config(legacy)
+    assert res["selected_threshold"] == 0.5
+    assert res["source"] == "legacy_compatibility_default"
+
+    # Frozen dir without threshold_config.json must fail
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    (frozen / "freeze_manifest.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        load_threshold_config(frozen)
+
+    # Invalid threshold values must fail
+    for bad in [{"selected_threshold": 1.5}, {"selected_threshold": True}, {"selected_threshold": "0.5"}]:
+        (frozen / "threshold_config.json").write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_threshold_config(frozen)
+
+    (frozen / "threshold_config.json").write_text(json.dumps({"selected_threshold": 0.7}), encoding="utf-8")
+    assert load_threshold_config(frozen)["selected_threshold"] == 0.7
+
+
+def test_shap_output_formats_and_fallback_distinction():
+    X = pd.DataFrame([{"a": 1.0, "b": 2.0, "c": 3.0}])
+
+    class _ListExp:
+        def shap_values(self, _x):
+            return [np.array([[-0.1, -0.2, -0.3]]), np.array([[0.1, 0.5, -0.3]])]
+
+    class _3DExp:
+        def shap_values(self, _x):
+            return np.array([[[0.0, 0.2], [0.0, -0.9], [0.0, 0.1]]])
+
+    f_list = top_contributing_factors(_ListExp(), X, top_n=3)
+    assert f_list[0]["feature"] == "b" and f_list[0]["shap_value"] == 0.5
+    assert f_list[0]["method"] == "shap_tree_explainer"
+
+    f_3d = top_contributing_factors(_3DExp(), X, top_n=3)
+    assert f_3d[0]["feature"] == "b" and f_3d[0]["shap_value"] == -0.9
+
+    class _DummyModel:
+        classes_ = np.array([0, 1])
+        feature_importances_ = np.array([0.1, 0.7, 0.2])
+
+        def predict_proba(self, _x):
+            return np.array([[0.2, 0.8]])
+
+    fb = FallbackTreeExplainer(_DummyModel())
+    assert explainer_method(fb) == "fallback_feature_importance"
+    f_fb = top_contributing_factors(fb, X, top_n=3)
+    assert f_fb[0]["method"] == "fallback_feature_importance"
+
+
+def test_local_promotion_and_rollback_on_failure(tmp_path):
+    cm_cand = Path("runtime_artifacts/candidates/stage05b/models")
+    ai_cand = Path("runtime_artifacts/candidates/stage05b/models_ai4i")
+    if not (cm_cand / "freeze_manifest.json").exists() or not (ai_cand / "freeze_manifest.json").exists():
+        pytest.skip("Stage 05B candidates required for promotion/rollback test")
+
+    srv_cm = tmp_path / "srv_cm"
+    srv_ai = tmp_path / "srv_ai"
+    srv_cm.mkdir()
+    srv_ai.mkdir()
+    (srv_cm / "sentinel.txt").write_text("old_cm", encoding="utf-8")
+    (srv_ai / "sentinel.txt").write_text("old_ai", encoding="utf-8")
+    bak_root = tmp_path / "backups"
+
+    # Simulated failure must roll back both directories to sentinel state
+    with pytest.raises(RuntimeError):
+        promote_candidate_bundles(
+            cmapss_candidate=cm_cand,
+            ai4i_candidate=ai_cand,
+            serving_cmapss=srv_cm,
+            serving_ai4i=srv_ai,
+            backup_root=bak_root,
+            simulate_failure_after_first=True,
+        )
+    assert (srv_cm / "sentinel.txt").read_text() == "old_cm"
+    assert (srv_ai / "sentinel.txt").read_text() == "old_ai"
+
+    # Successful promotion must verify checksums and preserve backup
+    res = promote_candidate_bundles(
+        cmapss_candidate=cm_cand,
+        ai4i_candidate=ai_cand,
+        serving_cmapss=srv_cm,
+        serving_ai4i=srv_ai,
+        backup_root=bak_root,
+    )
+    assert verify_bundle_integrity(srv_cm, require_freeze_manifest=True)["verified"] is True
+    assert verify_bundle_integrity(srv_ai, require_freeze_manifest=True)["verified"] is True
+    assert Path(res["backup_dir"]).exists()

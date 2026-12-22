@@ -3,10 +3,10 @@
 Endpoints:
   GET  /                         - serve the HTML monitoring dashboard
   GET  /dashboard                - serve the HTML monitoring dashboard
-  GET  /health                   - service liveness and model readiness
-  GET  /models/info              - loaded models and baseline validation leaderboards
-  POST /predict                  - C-MAPSS: failure prob, trained RUL, anomaly, SHAP
-  POST /predict/ai4i             - AI4I 2020: failure prob, heuristic RUL, anomaly, SHAP
+  GET  /health                   - service liveness, model readiness, and version/integrity
+  GET  /models/info              - loaded models, thresholds, validation & test metrics
+  POST /predict                  - C-MAPSS: risk score, thresholded failure, RUL, anomaly, SHAP
+  POST /predict/ai4i             - AI4I 2020: risk score, thresholded failure, heuristic RUL, anomaly, SHAP
   GET  /machines                 - read-only fleet health snapshot (DB-backed)
   GET  /history                  - paginated, filterable prediction history
   GET  /history/{machine_id}     - history for one machine
@@ -37,7 +37,12 @@ from starlette.responses import FileResponse
 from src.db import crud
 from src.db.session import Base, engine, get_db
 from src.models.artifacts import resolve_model_dir
-from src.models.explain import build_explainer, top_contributing_factors
+from src.models.explain import build_explainer, explainer_method, top_contributing_factors
+from src.models.promote import (
+    load_public_bundle_metadata,
+    load_threshold_config,
+    verify_bundle_integrity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,12 +78,14 @@ _state: dict = {}
 # Model loading & lifespan
 # ---------------------------------------------------------------------------
 def load_models_into_state() -> None:
-    """Reset and load C-MAPSS and AI4I artifacts from configured directories."""
+    """Reset and load C-MAPSS and AI4I artifacts, thresholds, and metadata."""
     _state.clear()
     model_dir = _active_model_dir()
     model_dir_ai4i = _active_model_dir_ai4i()
 
     try:
+        integrity = verify_bundle_integrity(model_dir, require_freeze_manifest=False)
+        thr_cfg = load_threshold_config(model_dir)
         _state["clf"] = joblib.load(model_dir / "failure_classifier.joblib")
         _state["clf_features"] = joblib.load(model_dir / "failure_classifier_features.joblib")
         _state["rul_model"] = joblib.load(model_dir / "rul_regressor.joblib")
@@ -88,8 +95,15 @@ def load_models_into_state() -> None:
         _state["iso_features"] = joblib.load(model_dir / "anomaly_features.joblib")
         _state["explainer"] = build_explainer(model_dir / "failure_classifier.joblib")
         _state["clf_name"] = type(_state["clf"]).__name__
+        _state["cmapss_threshold"] = thr_cfg["selected_threshold"]
+        _state["cmapss_threshold_source"] = thr_cfg["source"]
+        _state["cmapss_integrity"] = integrity
+        _state["cmapss_version"] = integrity["model_version"]
+        _state["cmapss_explanation_method"] = explainer_method(_state["explainer"])
+        _state["cmapss_metadata"] = load_public_bundle_metadata(model_dir)
         _state["ready"] = True
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        logger.warning("C-MAPSS models/config incomplete in %s: %s", model_dir, exc)
         _state["ready"] = False
     except Exception as exc:
         logger.exception("Failed to load C-MAPSS models from %s: %s", model_dir, exc)
@@ -97,6 +111,8 @@ def load_models_into_state() -> None:
         _state["cmapss_load_error"] = str(exc)
 
     try:
+        ai_integrity = verify_bundle_integrity(model_dir_ai4i, require_freeze_manifest=False)
+        ai_thr_cfg = load_threshold_config(model_dir_ai4i)
         _state["ai4i_clf"] = joblib.load(model_dir_ai4i / "failure_classifier.joblib")
         _state["ai4i_clf_features"] = joblib.load(
             model_dir_ai4i / "failure_classifier_features.joblib"
@@ -106,8 +122,15 @@ def load_models_into_state() -> None:
         _state["ai4i_iso_features"] = joblib.load(model_dir_ai4i / "anomaly_features.joblib")
         _state["ai4i_explainer"] = build_explainer(model_dir_ai4i / "failure_classifier.joblib")
         _state["ai4i_clf_name"] = type(_state["ai4i_clf"]).__name__
+        _state["ai4i_threshold"] = ai_thr_cfg["selected_threshold"]
+        _state["ai4i_threshold_source"] = ai_thr_cfg["source"]
+        _state["ai4i_integrity"] = ai_integrity
+        _state["ai4i_version"] = ai_integrity["model_version"]
+        _state["ai4i_explanation_method"] = explainer_method(_state["ai4i_explainer"])
+        _state["ai4i_metadata"] = load_public_bundle_metadata(model_dir_ai4i)
         _state["ai4i_ready"] = True
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        logger.warning("AI4I models/config incomplete in %s: %s", model_dir_ai4i, exc)
         _state["ai4i_ready"] = False
     except Exception as exc:
         logger.exception("Failed to load AI4I models from %s: %s", model_dir_ai4i, exc)
@@ -129,12 +152,10 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Predictive Maintenance API",
     description=(
-        "Failure prediction, anomaly detection, RUL estimation, and SHAP "
-        "explainability for industrial sensor data. All predictions are "
-        "persisted to PostgreSQL (or SQLite in local/CI mode) with full "
-        "history and filtering support."
+        "Failure risk scoring, thresholded failure classification, anomaly detection, "
+        "RUL estimation, and SHAP explainability for industrial sensor data."
     ),
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 app.add_middleware(
@@ -172,6 +193,8 @@ class PredictionResponse(BaseModel):
     machine_id: str
     timestamp: str
     failure_probability: float
+    classification_threshold: float
+    predicted_failure: bool
     health_status: str
     is_anomaly: bool
     anomaly_score: float
@@ -179,8 +202,10 @@ class PredictionResponse(BaseModel):
     rul_method: str = "trained_xgb_regressor"
     rul_unit: str = "cycles"
     top_contributing_factors: list[dict]
+    explanation_method: str
     recommended_action: str
     model_name: Optional[str] = None
+    model_version: Optional[str] = None
     prediction_id: Optional[int] = None
 
 
@@ -188,12 +213,16 @@ class AI4IPredictionResponse(BaseModel):
     machine_id: str
     timestamp: str
     failure_probability: float
+    classification_threshold: float
+    predicted_failure: bool
     health_status: str
     is_anomaly: bool
     anomaly_score: float
     top_contributing_factors: list[dict]
+    explanation_method: str
     recommended_action: str
     model_name: Optional[str] = None
+    model_version: Optional[str] = None
     prediction_id: Optional[int] = None
     estimated_rul_cycles: Optional[float] = None
     rul_method: str = "tool_wear_linear_heuristic"
@@ -278,6 +307,7 @@ def _rul_metadata_for_dataset(dataset: str) -> tuple[str, str]:
 
 
 def _health_status(prob: float) -> str:
+    """Operational risk tier based on model-estimated risk score (uncalibrated)."""
     if prob >= 0.7:
         return "HIGH RISK"
     if prob >= 0.35:
@@ -383,7 +413,7 @@ def run_ai4i_inference_and_persist(
     *,
     is_sample: bool = False,
 ) -> AI4IPredictionResponse:
-    """Run AI4I inference, compute heuristic RUL, and persist prediction to DB."""
+    """Run AI4I inference, apply configured threshold, compute heuristic RUL, and persist."""
     if not _state.get("ai4i_ready"):
         raise HTTPException(503, "AI4I models not loaded. Run python run_pipeline_ai4i.py first.")
 
@@ -404,6 +434,8 @@ def run_ai4i_inference_and_persist(
     clf_features = _state["ai4i_clf_features"]
     X = pd.DataFrame([{f: row.get(f, 0.0) for f in clf_features}])
     prob = float(_state["ai4i_clf"].predict_proba(X)[0, 1])
+    thr = float(_state.get("ai4i_threshold", 0.5))
+    predicted_failure = bool(prob >= thr)
     status = _health_status(prob)
 
     iso_features = _state["ai4i_iso_features"]
@@ -417,6 +449,8 @@ def run_ai4i_inference_and_persist(
     if is_sample:
         action = f"[Sample Fleet] {action}"
     model_name = _state.get("ai4i_clf_name")
+    model_version = _state.get("ai4i_version")
+    exp_method = _state.get("ai4i_explanation_method", "shap_tree_explainer")
 
     # Unvalidated linear tool-wear heuristic (AI4I has no time-series RUL model)
     rul_approx = round(max(0.0, 250.0 - reading.tool_wear_min * 1.05), 1)
@@ -441,6 +475,8 @@ def run_ai4i_inference_and_persist(
         machine_id=reading.machine_id,
         timestamp=_utcnow_iso(),
         failure_probability=round(prob, 4),
+        classification_threshold=thr,
+        predicted_failure=predicted_failure,
         health_status=status,
         is_anomaly=is_anomaly,
         anomaly_score=round(anomaly_score, 4),
@@ -448,8 +484,10 @@ def run_ai4i_inference_and_persist(
         rul_method=rul_method,
         rul_unit=rul_unit,
         top_contributing_factors=factors,
+        explanation_method=exp_method,
         recommended_action=action,
         model_name=model_name,
+        model_version=model_version,
         prediction_id=pred_id,
     )
 
@@ -471,6 +509,12 @@ def health():
         "status": "ok",
         "models_loaded": _state.get("ready", False),
         "ai4i_models_loaded": _state.get("ai4i_ready", False),
+        "cmapss_model_version": _state.get("cmapss_version"),
+        "ai4i_model_version": _state.get("ai4i_version"),
+        "artifact_integrity": {
+            "cmapss": _state.get("cmapss_integrity", {}).get("verified", False),
+            "ai4i": _state.get("ai4i_integrity", {}).get("verified", False),
+        },
     }
 
 
@@ -493,20 +537,45 @@ def models_info():
         if ai4i_path.exists():
             ai4i_leaderboard = pd.read_csv(ai4i_path).to_dict(orient="records")
 
+    cm_meta = _state.get("cmapss_metadata", {})
+    ai_meta = _state.get("ai4i_metadata", {})
+
     return {
         "cmapss": {
+            "dataset_family": "NASA C-MAPSS FD001",
+            "ready": _state.get("ready", False),
+            "model_version": _state.get("cmapss_version"),
             "failure_classifier": _state.get("clf_name"),
+            "classification_threshold": _state.get("cmapss_threshold"),
+            "threshold_source": _state.get("cmapss_threshold_source"),
             "rul_regressor": type(_state["rul_model"]).__name__,
+            "rul_provenance": "trained_xgb_regressor (target capped at 130 cycles)",
             "anomaly_detector": type(_state["iso"]).__name__,
+            "explanation_method": _state.get("cmapss_explanation_method"),
+            "artifact_integrity": _state.get("cmapss_integrity"),
             "classifier_leaderboard": leaderboard,
+            "validation_metrics": cm_meta.get("validation_comparison"),
+            "independent_test_metrics": cm_meta.get("independent_test_metrics"),
+            "training_metadata": cm_meta.get("training_metadata"),
         },
         "ai4i": {
+            "dataset_family": "AI4I 2020",
             "ready": _state.get("ai4i_ready", False),
+            "model_version": _state.get("ai4i_version"),
             "failure_classifier": _state.get("ai4i_clf_name"),
+            "classification_threshold": _state.get("ai4i_threshold"),
+            "threshold_source": _state.get("ai4i_threshold_source"),
+            "rul_regressor": None,
+            "rul_provenance": "unvalidated_linear_heuristic (no trained AI4I RUL model)",
             "anomaly_detector": (
                 type(_state["ai4i_iso"]).__name__ if _state.get("ai4i_ready") else None
             ),
+            "explanation_method": _state.get("ai4i_explanation_method"),
+            "artifact_integrity": _state.get("ai4i_integrity"),
             "classifier_leaderboard": ai4i_leaderboard,
+            "validation_metrics": ai_meta.get("validation_comparison"),
+            "independent_test_metrics": ai_meta.get("independent_test_metrics"),
+            "training_metadata": ai_meta.get("training_metadata"),
         },
     }
 
@@ -526,10 +595,12 @@ def predict(reading: SensorReading, db: Session = Depends(get_db)):
 
     X = pd.DataFrame([{f: reading.features[f] for f in clf_features}])
     prob = float(_state["clf"].predict_proba(X)[0, 1])
+    thr = float(_state.get("cmapss_threshold", 0.5))
+    predicted_failure = bool(prob >= thr)
     status = _health_status(prob)
 
     X_rul = pd.DataFrame([{f: reading.features[f] for f in _state["rul_features"]}])
-    rul = float(_state["rul_model"].predict(X_rul)[0])
+    rul = max(0.0, float(_state["rul_model"].predict(X_rul)[0]))
 
     X_iso = pd.DataFrame([{f: reading.features[f] for f in _state["iso_features"]}])
     X_iso_scaled = _state["iso_scaler"].transform(X_iso)
@@ -539,6 +610,8 @@ def predict(reading: SensorReading, db: Session = Depends(get_db)):
     factors = top_contributing_factors(_state["explainer"], X, top_n=4)
     action = _recommended_action(status, is_anomaly)
     model_name = _state.get("clf_name")
+    model_version = _state.get("cmapss_version")
+    exp_method = _state.get("cmapss_explanation_method", "shap_tree_explainer")
     rul_method, rul_unit = _rul_metadata_for_dataset("cmapss")
 
     pred_id = _persist_prediction(
@@ -560,6 +633,8 @@ def predict(reading: SensorReading, db: Session = Depends(get_db)):
         machine_id=reading.machine_id,
         timestamp=_utcnow_iso(),
         failure_probability=round(prob, 4),
+        classification_threshold=thr,
+        predicted_failure=predicted_failure,
         health_status=status,
         is_anomaly=is_anomaly,
         anomaly_score=round(anomaly_score, 4),
@@ -567,8 +642,10 @@ def predict(reading: SensorReading, db: Session = Depends(get_db)):
         rul_method=rul_method,
         rul_unit=rul_unit,
         top_contributing_factors=factors,
+        explanation_method=exp_method,
         recommended_action=action,
         model_name=model_name,
+        model_version=model_version,
         prediction_id=pred_id,
     )
 
@@ -583,11 +660,7 @@ def predict_ai4i(reading: AI4IReading, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 @app.get("/machines")
 def list_machines(db: Session = Depends(get_db)):
-    """Read-only fleet health snapshot backed by stored database records.
-
-    Returns an empty list when no machines have been recorded yet.
-    Use `python -m src.serving.demo_fleet` to initialize sample machines explicitly.
-    """
+    """Read-only fleet health snapshot backed by stored database records."""
     machines, _ = crud.get_machine_list(db, page=1, page_size=100)
     results = []
     for m in machines:
@@ -595,10 +668,18 @@ def list_machines(db: Session = Depends(get_db)):
         rul_method, rul_unit = _rul_metadata_for_dataset(m.dataset)
         status = m.latest_health_status or "HEALTHY"
         is_anom = bool(m.latest_is_anomaly)
+        prob = m.latest_failure_probability
+        thr = (
+            float(_state.get("cmapss_threshold", 0.5))
+            if m.dataset == "cmapss"
+            else float(_state.get("ai4i_threshold", 0.5))
+        )
         results.append({
             "machine_id": m.machine_id,
             "dataset": m.dataset,
-            "failure_probability": m.latest_failure_probability,
+            "failure_probability": prob,
+            "classification_threshold": thr,
+            "predicted_failure": bool(prob is not None and prob >= thr),
             "health_status": status,
             "is_anomaly": is_anom,
             "anomaly_score": latest.anomaly_score if latest else None,
@@ -633,7 +714,6 @@ def get_history(
     page_size: int = Query(20, ge=1, le=200, description="Items per page"),
     db: Session = Depends(get_db),
 ):
-    """Paginated, filterable prediction history."""
     records, total = crud.get_prediction_history(
         db,
         machine_id=machine_id,
@@ -659,7 +739,6 @@ def get_machine_history(
     page_size: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
-    """Full prediction history for a single machine, newest first."""
     records, total = crud.get_prediction_history(
         db,
         machine_id=machine_id,
@@ -685,7 +764,6 @@ def list_machines_db(
     page_size: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
-    """All machines seen by the API, with their latest prediction snapshot."""
     machines, total = crud.get_machine_list(
         db,
         health_status=health_status,
@@ -703,7 +781,6 @@ def list_machines_db(
 
 @app.get("/machines/db/{machine_id}", response_model=MachineRecord)
 def get_machine_db(machine_id: str, db: Session = Depends(get_db)):
-    """Latest snapshot for a single machine."""
     machine = crud.get_machine_by_id(db, machine_id)
     if not machine:
         raise HTTPException(404, f"Machine '{machine_id}' not found in the database.")

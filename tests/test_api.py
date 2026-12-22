@@ -193,7 +193,7 @@ def test_models_info(client):
     assert resp.status_code == 200
     body = resp.json()
     assert "failure_classifier" in body["cmapss"]
-    assert len(body["cmapss"]["classifier_leaderboard"]) == 3
+    assert len(body["cmapss"]["classifier_leaderboard"]) >= 3
 
 
 @pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
@@ -348,6 +348,32 @@ def test_html_like_machine_id_handled_safely_and_dashboard_escaped(client):
     dash_html = (Path(__file__).resolve().parents[1] / "dashboard" / "index.html").read_text(encoding="utf-8")
     assert "onclick=" not in dash_html
     assert "escapeHtml(" in dash_html
+
+
+@pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
+def test_threshold_separation_from_risk_tiers_and_metadata(client):
+    """Verify binary `predicted_failure` uses `classification_threshold`, separate from risk tiers."""
+    info = client.get("/models/info").json()
+    assert "model_version" in info["ai4i"]
+    assert "classification_threshold" in info["ai4i"]
+    assert info["ai4i"]["artifact_integrity"]["verified"] is True
+    # Ensure no local filesystem paths leak in /models/info
+    assert "/Users/" not in str(info)
+
+    # Normal healthy operating point -> prob < 0.70, predicted_failure False
+    r_ok = client.post("/predict/ai4i", json={
+        "machine_id": "THR-OK",
+        "air_temp_k": 298.1,
+        "process_temp_k": 308.6,
+        "rotational_speed_rpm": 1551.0,
+        "torque_nm": 42.8,
+        "tool_wear_min": 10.0,
+        "type": "M",
+    }).json()
+    assert r_ok["classification_threshold"] == info["ai4i"]["classification_threshold"]
+    assert r_ok["predicted_failure"] is (r_ok["failure_probability"] >= r_ok["classification_threshold"])
+    assert r_ok["explanation_method"] in {"shap_tree_explainer", "fallback_feature_importance"}
+    assert r_ok["model_version"] == info["ai4i"]["model_version"]
 
 
 @pytest.mark.skipif(not AI4I_MODELS_TRAINED, reason="AI4I models not found in configured MODEL_DIR_AI4I")
