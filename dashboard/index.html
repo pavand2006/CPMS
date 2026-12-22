@@ -266,6 +266,28 @@
       <button type="button" class="btn-logout" id="logoutBtn">Sign out</button>
     </div>
     <div class="fleet-stats" id="fleetStats"></div>
+    <div style="padding: 8px 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px;" id="fleetControls">
+      <input type="text" id="fleetSearch" placeholder="Search ID, name, location..." style="width:100%; font-size:11.5px; background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:4px; padding:5px 8px;">
+      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:4px;">
+        <select id="filterDataset" style="font-size:11px; background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:4px; padding:3px;">
+          <option value="">All Datasets</option>
+          <option value="ai4i">ai4i</option>
+          <option value="cmapss">cmapss</option>
+        </select>
+        <select id="filterStatus" style="font-size:11px; background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:4px; padding:3px;">
+          <option value="active" selected>Active</option>
+          <option value="archived">Archived</option>
+          <option value="all">All</option>
+        </select>
+        <select id="filterRisk" style="font-size:11px; background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:4px; padding:3px;">
+          <option value="">All Risks</option>
+          <option value="NOT_EVALUATED">Not Evaluated</option>
+          <option value="HIGH RISK">High Risk</option>
+          <option value="MODERATE RISK">Moderate</option>
+          <option value="HEALTHY">Healthy</option>
+        </select>
+      </div>
+    </div>
     <div class="machine-list" id="machineList"></div>
   </aside>
 
@@ -276,9 +298,11 @@
 const API_BASE = window.PDM_API_BASE ?? (window.location.protocol === "file:" ? "http://127.0.0.1:8000" : "");
 
 let fleet = [];
+let fleetSummary = null;
 let activeId = null;
 let historyFilterMachine = null;
 let currentAuth = null;
+let activeOrgToken = 0;
 
 function authHeaders(extra = {}) {
   const headers = { ...extra };
@@ -331,12 +355,13 @@ function isHeuristicRul(item) {
 }
 
 function renderSidebar() {
-  const hi = fleet.filter(m => m.health_status === "HIGH RISK").length;
-  const mod = fleet.filter(m => m.health_status === "MODERATE RISK").length;
+  const hi = fleetSummary ? fleetSummary.active_high_risk : fleet.filter(m => m.health_status === "HIGH RISK").length;
+  const mod = fleetSummary ? fleetSummary.active_moderate_risk : fleet.filter(m => m.health_status === "MODERATE RISK").length;
+  const activeCnt = fleetSummary ? fleetSummary.active_machines : fleet.length;
   document.getElementById("fleetStats").innerHTML = `
     <div class="stat hi"><div class="n">${hi}</div><div class="l">High risk</div></div>
     <div class="stat mod"><div class="n">${mod}</div><div class="l">Moderate</div></div>
-    <div class="stat"><div class="n">${fleet.length}</div><div class="l">Stored units</div></div>
+    <div class="stat"><div class="n">${activeCnt}</div><div class="l">Active units</div></div>
   `;
 
   const listEl = document.getElementById("machineList");
@@ -466,18 +491,8 @@ function isAdminUser() {
   return Boolean(currentAuth && currentAuth.current_role === "ADMIN");
 }
 
-function buildInteractiveFormHtml(defaultMachineId) {
-  if (!canWriteOperations()) {
-    return `
-      <div class="interactive-panel">
-        <h2><span>Read-Only Access (${escapeHtml(currentAuth?.current_role || "VIEWER")})</span></h2>
-        <p style="font-size:12px; color:var(--text-dim); margin:0;">
-          Your role permits viewing fleet telemetry and prediction history. Machine registration and inference submission require ENGINEER or ADMIN access.
-        </p>
-      </div>
-    `;
-  }
-  const safeMachineId = escapeHtml(defaultMachineId || "M-CUSTOM-1");
+function buildRegisterMachineHtml() {
+  if (!canWriteOperations()) return "";
   return `
     <div class="interactive-panel" id="registerMachineSection" style="margin-bottom:14px;">
       <h2>
@@ -486,39 +501,89 @@ function buildInteractiveFormHtml(defaultMachineId) {
       </h2>
       <div class="form-grid">
         <div class="form-group">
-          <label for="reg-machine-id">Machine ID</label>
+          <label for="reg-machine-id">Machine ID *</label>
           <input type="text" id="reg-machine-id" placeholder="M-NEW-01">
         </div>
         <div class="form-group">
-          <label for="reg-dataset">Dataset Profile</label>
+          <label for="reg-dataset">Dataset Profile *</label>
           <select id="reg-dataset">
             <option value="ai4i" selected>ai4i</option>
             <option value="cmapss">cmapss</option>
           </select>
         </div>
         <div class="form-group">
-          <label for="reg-name">Name (optional)</label>
+          <label for="reg-name">Name</label>
           <input type="text" id="reg-name" placeholder="Line A Mill">
         </div>
         <div class="form-group">
-          <label for="reg-type">Type (optional)</label>
+          <label for="reg-type">Type (L/M/H for ai4i)</label>
           <input type="text" id="reg-type" placeholder="M">
+        </div>
+        <div class="form-group">
+          <label for="reg-manufacturer">Manufacturer</label>
+          <input type="text" id="reg-manufacturer" placeholder="Haas / GE">
+        </div>
+        <div class="form-group">
+          <label for="reg-model-number">Model Number</label>
+          <input type="text" id="reg-model-number" placeholder="VF-2">
+        </div>
+        <div class="form-group">
+          <label for="reg-location">Location</label>
+          <input type="text" id="reg-location" placeholder="Bay 3">
+        </div>
+        <div class="form-group" style="grid-column: span 2;">
+          <label for="reg-description">Description</label>
+          <input type="text" id="reg-description" placeholder="Optional asset notes">
         </div>
       </div>
       <button type="button" class="btn-predict" id="btn-register-machine">Register Machine</button>
       <div class="pred-status" id="regStatus"></div>
     </div>
+  `;
+}
+
+function buildInteractiveFormHtml(selectedMachineId) {
+  if (!canWriteOperations()) {
+    return `
+      <div class="interactive-panel">
+        <h2><span>Read-Only Access (${escapeHtml(currentAuth?.current_role || "VIEWER")})</span></h2>
+        <p style="font-size:12px; color:var(--text-dim); margin:0;">
+          Your role permits viewing fleet telemetry and prediction history. Machine registration, metadata updates, archival, and inference submission require ENGINEER or ADMIN access.
+        </p>
+      </div>
+    `;
+  }
+  const selectedObj = fleet.find(x => x.machine_id === selectedMachineId) || null;
+  const activeMachines = fleet.filter(x => !x.is_archived);
+  const selectedDataset = selectedObj ? (selectedObj.dataset || "ai4i") : "ai4i";
+  const compatibleMachines = activeMachines.filter(x => (x.dataset || "ai4i") === selectedDataset);
+  const optionsHtml = compatibleMachines.length
+    ? compatibleMachines.map(x => `<option value="${escapeHtml(x.machine_id)}" ${x.machine_id === selectedMachineId ? "selected" : ""}>${escapeHtml(x.machine_id)}${x.name ? " — " + escapeHtml(x.name) : ""}</option>`).join("")
+    : `<option value="">No active ${escapeHtml(selectedDataset)} machines registered</option>`;
+
+  const isSelectedArchived = Boolean(selectedObj && selectedObj.is_archived);
+  const canSubmitPred = !isSelectedArchived && compatibleMachines.length > 0;
+
+  return `
+    ${buildRegisterMachineHtml()}
 
     <div class="interactive-panel" id="predictFormSection">
       <h2>
-        <span>Manual Sensor Inference (AI4I)</span>
-        <span style="font-size:11px; font-weight:400; color:var(--text-dim);">POST ${escapeHtml(API_BASE || window.location.origin)}/predict/ai4i</span>
+        <span>Manual Sensor Inference (${selectedDataset === "cmapss" ? "C-MAPSS Engineered Features" : "AI4I Raw Sensors"})</span>
+        <span style="font-size:11px; font-weight:400; color:var(--text-dim);">POST ${escapeHtml(API_BASE || window.location.origin)}${selectedDataset === "cmapss" ? "/predict" : "/predict/ai4i"}</span>
       </h2>
+      ${isSelectedArchived ? `<p style="font-size:12px; color:var(--risk-mod); margin-bottom:10px;">Selected machine is archived. Restore it before submitting predictions.</p>` : ""}
       <div class="form-grid">
         <div class="form-group">
-          <label for="inp-machine-id">Machine ID</label>
-          <input type="text" id="inp-machine-id" value="${safeMachineId}">
+          <label for="inp-machine-id">Registered Active Machine (${escapeHtml(selectedDataset)})</label>
+          <select id="inp-machine-id" ${canSubmitPred ? "" : "disabled"}>${optionsHtml}</select>
         </div>
+        ${selectedDataset === "cmapss" ? `
+        <div class="form-group" style="grid-column: span 2;">
+          <label for="inp-cmapss-json">Engineered Features JSON ({"s_2": ...})</label>
+          <textarea id="inp-cmapss-json" rows="3" style="width:100%; font-family:var(--mono); font-size:11.5px; background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:4px; padding:6px;" placeholder='Paste engineered C-MAPSS feature vector JSON'></textarea>
+        </div>
+        ` : `
         <div class="form-group">
           <label for="inp-air-temp">Air Temperature (K)</label>
           <input type="number" id="inp-air-temp" step="0.1" value="300.5">
@@ -547,8 +612,10 @@ function buildInteractiveFormHtml(defaultMachineId) {
             <option value="H">H (High)</option>
           </select>
         </div>
+        `}
       </div>
-      <button type="button" class="btn-predict" id="btn-run-prediction">
+      <input type="hidden" id="inp-pred-dataset" value="${escapeHtml(selectedDataset)}">
+      <button type="button" class="btn-predict" id="btn-run-prediction" ${canSubmitPred ? "" : "disabled"}>
         Run Manual Inference
       </button>
       <div class="pred-status" id="predStatus"></div>
@@ -637,6 +704,22 @@ function bindSharedEvents(selectedMachineId) {
   const regBtn = document.getElementById("btn-register-machine");
   if (regBtn) regBtn.addEventListener("click", triggerMachineRegistration);
 
+  const toggleEditBtn = document.getElementById("btn-toggle-edit");
+  if (toggleEditBtn) {
+    toggleEditBtn.addEventListener("click", () => {
+      const panel = document.getElementById("editMachinePanel");
+      if (panel) panel.style.display = panel.style.display === "none" ? "block" : "none";
+    });
+  }
+  const saveBtn = document.getElementById("btn-save-machine");
+  if (saveBtn && selectedMachineId) saveBtn.addEventListener("click", () => triggerMachineUpdate(selectedMachineId));
+
+  const archBtn = document.getElementById("btn-archive-machine");
+  if (archBtn && selectedMachineId) archBtn.addEventListener("click", () => triggerArchiveMachine(selectedMachineId));
+
+  const restBtn = document.getElementById("btn-restore-machine");
+  if (restBtn && selectedMachineId) restBtn.addEventListener("click", () => triggerRestoreMachine(selectedMachineId));
+
   const predBtn = document.getElementById("btn-run-prediction");
   if (predBtn) predBtn.addEventListener("click", triggerLivePrediction);
 
@@ -705,16 +788,48 @@ function renderMain() {
   const anomalyScore = evaluated && m.anomaly_score != null ? Number(m.anomaly_score).toFixed(3) : "—";
   const isAnom = evaluated && Boolean(m.is_anomaly ?? m.latest_is_anomaly);
   const factors = evaluated ? (m.top_contributing_factors || []) : [];
-  const subLabel = `${m.is_sample ? "Demonstration Fleet" : (evaluated ? "Stored Prediction Snapshot" : "Registered Machine (Not Evaluated)")} \u2022 Dataset: ${escapeHtml(m.dataset || "ai4i")}`;
+  const subLabel = `${m.is_sample ? "Demonstration Fleet" : (evaluated ? "Stored Prediction Snapshot" : "Registered Machine (Not Evaluated)")} \u2022 Dataset: ${escapeHtml(m.dataset || "ai4i")}${m.is_archived ? " \u2022 ARCHIVED" : ""}`;
+  const metaBits = [
+    m.name ? `Name: ${m.name}` : null,
+    m.machine_type ? `Type: ${m.machine_type}` : null,
+    m.manufacturer ? `Mfr: ${m.manufacturer}` : null,
+    m.model_number ? `Model: ${m.model_number}` : null,
+    m.location ? `Loc: ${m.location}` : null,
+  ].filter(Boolean);
 
   mainEl.innerHTML = `
     <div class="main-top">
       <div class="id-block">
         <div class="id">${escapeHtml(m.machine_id)}</div>
         <div class="sub">${subLabel}</div>
+        ${metaBits.length ? `<div class="sub">${escapeHtml(metaBits.join(" • "))}</div>` : ""}
+        ${m.description ? `<div class="sub">${escapeHtml(m.description)}</div>` : ""}
       </div>
-      <div class="status-pill ${rc}"><span class="dot"></span>${escapeHtml(statusText)}</div>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div class="status-pill ${rc}"><span class="dot"></span>${escapeHtml(statusText)}</div>
+        ${canWriteOperations() ? (
+          m.is_archived
+            ? `<button type="button" class="filter-btn" id="btn-restore-machine">Restore Machine</button>`
+            : `<button type="button" class="filter-btn" id="btn-toggle-edit">Edit Metadata</button><button type="button" class="filter-btn" id="btn-archive-machine" style="color:var(--risk-high);">Archive</button>`
+        ) : ""}
+      </div>
     </div>
+
+    ${canWriteOperations() && !m.is_archived ? `
+    <div class="interactive-panel" id="editMachinePanel" style="display:none; margin-top:0; margin-bottom:16px;">
+      <h2><span>Edit Machine Metadata (${escapeHtml(m.machine_id)})</span></h2>
+      <div class="form-grid">
+        <div class="form-group"><label for="edit-name">Name</label><input type="text" id="edit-name" value="${escapeHtml(m.name || "")}"></div>
+        <div class="form-group"><label for="edit-type">Machine Type</label><input type="text" id="edit-type" value="${escapeHtml(m.machine_type || "")}"></div>
+        <div class="form-group"><label for="edit-manufacturer">Manufacturer</label><input type="text" id="edit-manufacturer" value="${escapeHtml(m.manufacturer || "")}"></div>
+        <div class="form-group"><label for="edit-model-number">Model Number</label><input type="text" id="edit-model-number" value="${escapeHtml(m.model_number || "")}"></div>
+        <div class="form-group"><label for="edit-location">Location</label><input type="text" id="edit-location" value="${escapeHtml(m.location || "")}"></div>
+        <div class="form-group"><label for="edit-description">Description</label><input type="text" id="edit-description" value="${escapeHtml(m.description || "")}"></div>
+      </div>
+      <button type="button" class="btn-predict" id="btn-save-machine">Save Metadata</button>
+      <div class="pred-status" id="editStatus"></div>
+    </div>
+    ` : ""}
 
     <div class="alerts-container" id="alertsSection"></div>
 
@@ -970,28 +1085,49 @@ async function loadModelMetrics() {
 async function triggerLivePrediction() {
   const btn = document.getElementById("btn-run-prediction");
   const statusEl = document.getElementById("predStatus");
-  const machineId = (document.getElementById("inp-machine-id").value || "").trim() || "M-CUSTOM-1";
-  const payload = {
-    machine_id: machineId,
-    air_temp_k: parseFloat(document.getElementById("inp-air-temp").value) || 300.0,
-    process_temp_k: parseFloat(document.getElementById("inp-proc-temp").value) || 310.0,
-    rotational_speed_rpm: parseFloat(document.getElementById("inp-rot-speed").value) || 1500,
-    torque_nm: parseFloat(document.getElementById("inp-torque").value) || 45.0,
-    tool_wear_min: parseFloat(document.getElementById("inp-tool-wear").value) || 100,
-    type: document.getElementById("inp-type").value || "M",
-  };
+  const machineId = (document.getElementById("inp-machine-id")?.value || "").trim();
+  const dataset = document.getElementById("inp-pred-dataset")?.value || "ai4i";
+  if (!machineId) {
+    if (statusEl) statusEl.textContent = "Select a registered active machine first.";
+    return;
+  }
+
+  let endpoint = "/predict/ai4i";
+  let payload;
+  if (dataset === "cmapss") {
+    endpoint = "/predict";
+    try {
+      const rawJson = (document.getElementById("inp-cmapss-json")?.value || "").trim();
+      payload = { machine_id: machineId, features: JSON.parse(rawJson || "{}") };
+    } catch (e) {
+      if (statusEl) statusEl.textContent = `Invalid JSON feature vector: ${e.message}`;
+      return;
+    }
+  } else {
+    payload = {
+      machine_id: machineId,
+      air_temp_k: parseFloat(document.getElementById("inp-air-temp").value) || 300.0,
+      process_temp_k: parseFloat(document.getElementById("inp-proc-temp").value) || 310.0,
+      rotational_speed_rpm: parseFloat(document.getElementById("inp-rot-speed").value) || 1500,
+      torque_nm: parseFloat(document.getElementById("inp-torque").value) || 45.0,
+      tool_wear_min: parseFloat(document.getElementById("inp-tool-wear").value) || 100,
+      type: document.getElementById("inp-type").value || "M",
+    };
+  }
 
   btn.disabled = true;
   statusEl.textContent = "Running model inference and persisting prediction...";
 
+  const reqToken = activeOrgToken;
   const t0 = performance.now();
   try {
-    const res = await fetch(`${API_BASE}/predict/ai4i`, {
+    const res = await fetch(`${API_BASE}${endpoint}`, {
       method: "POST",
       credentials: "same-origin",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
+    if (reqToken !== activeOrgToken) return;
     const latency = (performance.now() - t0).toFixed(1);
 
     if (res.status === 401) {
@@ -1004,17 +1140,20 @@ async function triggerLivePrediction() {
     }
 
     const data = await res.json();
-    data.dataset = "ai4i";
+    await Promise.all([loadFilteredFleet(reqToken, machineId), loadFleetSummary(reqToken)]);
+    if (reqToken !== activeOrgToken) return;
 
     const existingIdx = fleet.findIndex(x => x.machine_id === machineId);
     if (existingIdx >= 0) {
-      data.is_sample = fleet[existingIdx].is_sample;
-      fleet[existingIdx] = data;
-    } else {
-      data.is_sample = false;
-      fleet.unshift(data);
+      fleet[existingIdx] = {
+        ...fleet[existingIdx],
+        ...data,
+        latest_health_status: data.health_status,
+        latest_failure_probability: data.failure_probability,
+        latest_is_anomaly: data.is_anomaly,
+        latest_rul_cycles: data.estimated_rul_cycles,
+      };
     }
-    activeId = machineId;
     renderSidebar();
     renderMain();
 
@@ -1023,7 +1162,7 @@ async function triggerLivePrediction() {
       postStatusEl.textContent = `Inference completed in ${latency}ms | DB ID #${data.prediction_id ?? "N/A"} | Prob: ${(data.failure_probability * 100).toFixed(1)}% | Health: ${data.health_status}`;
     }
   } catch (err) {
-    statusEl.textContent = `Error: ${err.message}`;
+    if (statusEl) statusEl.textContent = `Error: ${err.message}`;
   } finally {
     const postBtn = document.getElementById("btn-run-prediction");
     if (postBtn) postBtn.disabled = false;
@@ -1036,29 +1175,109 @@ async function triggerMachineRegistration() {
   const dataset = document.getElementById("reg-dataset")?.value || "ai4i";
   const name = (document.getElementById("reg-name")?.value || "").trim() || null;
   const machineType = (document.getElementById("reg-type")?.value || "").trim() || null;
+  const manufacturer = (document.getElementById("reg-manufacturer")?.value || "").trim() || null;
+  const modelNumber = (document.getElementById("reg-model-number")?.value || "").trim() || null;
+  const location = (document.getElementById("reg-location")?.value || "").trim() || null;
+  const description = (document.getElementById("reg-description")?.value || "").trim() || null;
   if (!machineId) {
     if (statusEl) statusEl.textContent = "Machine ID is required.";
     return;
   }
+  const reqToken = activeOrgToken;
   try {
     const res = await fetch(`${API_BASE}/machines`, {
       method: "POST",
       credentials: "same-origin",
       headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ machine_id: machineId, dataset, name, machine_type: machineType }),
+      body: JSON.stringify({
+        machine_id: machineId,
+        dataset,
+        name,
+        machine_type: machineType,
+        manufacturer,
+        model_number: modelNumber,
+        location,
+        description,
+      }),
     });
     const body = await res.json().catch(() => ({}));
+    if (reqToken !== activeOrgToken) return;
     if (!res.ok) {
       if (statusEl) statusEl.textContent = `Registration failed: ${body.detail || res.status}`;
       return;
     }
     if (statusEl) statusEl.textContent = `Registered ${body.machine_id} (${body.dataset})`;
-    await tryLoadLive();
-    activeId = body.machine_id;
+    await Promise.all([loadFilteredFleet(reqToken, body.machine_id), loadFleetSummary(reqToken)]);
+    if (reqToken !== activeOrgToken) return;
     renderSidebar();
     renderMain();
   } catch (err) {
     if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function triggerMachineUpdate(machineId) {
+  const statusEl = document.getElementById("editStatus");
+  const reqToken = activeOrgToken;
+  const payload = {
+    name: (document.getElementById("edit-name")?.value || "").trim() || null,
+    machine_type: (document.getElementById("edit-type")?.value || "").trim() || null,
+    manufacturer: (document.getElementById("edit-manufacturer")?.value || "").trim() || null,
+    model_number: (document.getElementById("edit-model-number")?.value || "").trim() || null,
+    location: (document.getElementById("edit-location")?.value || "").trim() || null,
+    description: (document.getElementById("edit-description")?.value || "").trim() || null,
+  };
+  try {
+    const res = await fetch(`${API_BASE}/machines/${encodeURIComponent(machineId)}`, {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (reqToken !== activeOrgToken) return;
+    if (!res.ok) {
+      if (statusEl) statusEl.textContent = `Update failed: ${body.detail || res.status}`;
+      return;
+    }
+    await loadFilteredFleet(reqToken, machineId);
+    renderSidebar();
+    renderMain();
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function triggerArchiveMachine(machineId) {
+  if (!window.confirm(`Archive machine ${machineId}? Historical predictions will be preserved, and new predictions will be blocked.`)) {
+    return;
+  }
+  const reqToken = activeOrgToken;
+  const res = await fetch(`${API_BASE}/machines/${encodeURIComponent(machineId)}/archive`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+  });
+  if (reqToken !== activeOrgToken) return;
+  if (res.ok) {
+    await Promise.all([loadFilteredFleet(reqToken, null), loadFleetSummary(reqToken)]);
+    renderSidebar();
+    renderMain();
+  }
+}
+
+async function triggerRestoreMachine(machineId) {
+  const reqToken = activeOrgToken;
+  const res = await fetch(`${API_BASE}/machines/${encodeURIComponent(machineId)}/restore`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+  });
+  if (reqToken !== activeOrgToken) return;
+  if (res.ok) {
+    await Promise.all([loadFilteredFleet(reqToken, machineId), loadFleetSummary(reqToken)]);
+    renderSidebar();
+    renderMain();
   }
 }
 
@@ -1146,12 +1365,83 @@ function renderApiErrorState(title, message, showRetry = true) {
   mainEl.appendChild(wrap);
 }
 
+async function loadFleetSummary(reqToken = activeOrgToken) {
+  try {
+    const res = await fetch(`${API_BASE}/fleet/summary`, {
+      credentials: "same-origin",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (reqToken !== activeOrgToken || !res.ok) return;
+    fleetSummary = await res.json();
+  } catch (_) {
+    // Non-fatal; sidebar falls back to local fleet array counts
+  }
+}
+
+async function loadFilteredFleet(reqToken = activeOrgToken, preferredId = activeId) {
+  const params = new URLSearchParams();
+  const searchVal = (document.getElementById("fleetSearch")?.value || "").trim();
+  const datasetVal = document.getElementById("filterDataset")?.value || "";
+  const statusVal = document.getElementById("filterStatus")?.value || "active";
+  const riskVal = document.getElementById("filterRisk")?.value || "";
+
+  if (searchVal) params.set("search", searchVal);
+  if (datasetVal) params.set("dataset", datasetVal);
+  if (statusVal) params.set("status", statusVal);
+  if (riskVal) params.set("health_status", riskVal);
+
+  const mRes = await fetch(`${API_BASE}/machines?${params.toString()}`, {
+    credentials: "same-origin",
+    signal: AbortSignal.timeout(4000),
+  });
+  if (reqToken !== activeOrgToken) return null;
+  if (mRes.status === 401) {
+    window.location.assign("/login");
+    return null;
+  }
+  if (mRes.status === 403) {
+    const errBody = await mRes.json().catch(() => ({}));
+    renderApiErrorState("Access Denied (HTTP 403)", errBody.detail || "You do not have permission to view machines in this organization.", false);
+    return null;
+  }
+  if (!mRes.ok) {
+    const errBody = await mRes.json().catch(() => ({}));
+    renderApiErrorState(`Server Error (HTTP ${mRes.status})`, errBody.detail || `Backend returned HTTP ${mRes.status} from /machines.`, true);
+    return null;
+  }
+  const data = await mRes.json();
+  if (reqToken !== activeOrgToken) return null;
+  fleet = Array.isArray(data) ? data : (Array.isArray(data.machines) ? data.machines : []);
+  if (preferredId && fleet.some(x => x.machine_id === preferredId)) {
+    activeId = preferredId;
+  } else {
+    activeId = fleet.length > 0 ? fleet[0].machine_id : null;
+  }
+  return fleet;
+}
+
+["fleetSearch", "filterDataset", "filterStatus", "filterRisk"].forEach(elId => {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const evt = elId === "fleetSearch" ? "input" : "change";
+  el.addEventListener(evt, async () => {
+    const reqToken = activeOrgToken;
+    const loaded = await loadFilteredFleet(reqToken, activeId);
+    if (loaded !== null && reqToken === activeOrgToken) {
+      renderSidebar();
+      renderMain();
+    }
+  });
+});
+
 async function tryLoadLive() {
+  const reqToken = ++activeOrgToken;
   try {
     const meRes = await fetch(`${API_BASE}/auth/me`, {
       credentials: "same-origin",
       signal: AbortSignal.timeout(3000),
     });
+    if (reqToken !== activeOrgToken) return;
     if (meRes.status === 401) {
       window.location.assign("/login");
       return;
@@ -1183,6 +1473,13 @@ async function tryLoadLive() {
       });
       switcher.onchange = async () => {
         const orgId = Number(switcher.value);
+        // Clear previous org state immediately before switching
+        activeOrgToken++;
+        fleet = [];
+        fleetSummary = null;
+        activeId = null;
+        historyFilterMachine = null;
+        renderSidebar();
         const swRes = await fetch(`${API_BASE}/auth/switch-org`, {
           method: "POST",
           credentials: "same-origin",
@@ -1190,7 +1487,6 @@ async function tryLoadLive() {
           body: JSON.stringify({ organization_id: orgId }),
         });
         if (swRes.ok) {
-          historyFilterMachine = null;
           await tryLoadLive();
         }
       };
@@ -1199,35 +1495,21 @@ async function tryLoadLive() {
     }
 
     const health = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(3000) });
+    if (reqToken !== activeOrgToken) return;
     if (!health.ok) {
       renderApiErrorState(`Server Error (HTTP ${health.status})`, "API health check returned an unexpected status.", true);
       return;
     }
 
-    const mRes = await fetch(`${API_BASE}/machines`, {
-      credentials: "same-origin",
-      signal: AbortSignal.timeout(4000),
-    });
-    if (mRes.status === 401) {
-      window.location.assign("/login");
-      return;
-    }
-    if (mRes.status === 403) {
-      const errBody = await mRes.json().catch(() => ({}));
-      renderApiErrorState("Access Denied (HTTP 403)", errBody.detail || "You do not have permission to view machines in this organization.", false);
-      return;
-    }
-    if (!mRes.ok) {
-      const errBody = await mRes.json().catch(() => ({}));
-      renderApiErrorState(`Server Error (HTTP ${mRes.status})`, errBody.detail || `Backend returned HTTP ${mRes.status} from /machines.`, true);
-      return;
-    }
-    const data = await mRes.json();
-    fleet = Array.isArray(data) ? data : (Array.isArray(data.machines) ? data.machines : []);
-    activeId = fleet.length > 0 ? fleet[0].machine_id : null;
+    const [loaded] = await Promise.all([
+      loadFilteredFleet(reqToken, activeId),
+      loadFleetSummary(reqToken),
+    ]);
+    if (loaded === null || reqToken !== activeOrgToken) return;
     renderSidebar();
     renderMain();
   } catch (e) {
+    if (reqToken !== activeOrgToken) return;
     renderApiErrorState(
       "Failed to connect to Predictive Maintenance API",
       `Could not connect to ${API_BASE || window.location.origin}: ${e.message}`,

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import asc, case, desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.db.models import Machine, PredictionRecord, SecurityAuditEvent
@@ -26,16 +26,27 @@ def create_machine(
     dataset: str,
     name: Optional[str] = None,
     machine_type: Optional[str] = None,
+    manufacturer: Optional[str] = None,
+    model_number: Optional[str] = None,
+    location: Optional[str] = None,
+    description: Optional[str] = None,
     created_by_user_id: Optional[int] = None,
 ) -> Machine:
     """Create a new machine inside `organization_id` (without committing)."""
+    now = _utcnow()
     machine = Machine(
         organization_id=organization_id,
         machine_id=machine_id,
         dataset=dataset,
         name=name,
         machine_type=machine_type,
+        manufacturer=manufacturer,
+        model_number=model_number,
+        location=location,
+        description=description,
         created_by_user_id=created_by_user_id,
+        first_seen_at=now,
+        last_seen_at=now,
     )
     db.add(machine)
     db.flush()
@@ -76,15 +87,69 @@ def update_machine_snapshot(
     is_anomaly: bool,
     rul_cycles: Optional[float],
     model_name: Optional[str],
+    predicted_failure: Optional[bool] = None,
+    classification_threshold: Optional[float] = None,
+    model_version: Optional[str] = None,
+    prediction_at: Optional[datetime] = None,
 ) -> None:
-    """Overwrite the latest-state columns on an existing Machine row."""
-    machine.latest_failure_probability = failure_probability
-    machine.latest_health_status = health_status
-    machine.latest_is_anomaly = is_anomaly
-    machine.latest_rul_cycles = rul_cycles
-    machine.latest_model_name = model_name
+    """Update machine snapshot if `prediction_at` is not older than `latest_prediction_at`."""
+    ts = (prediction_at.astimezone(timezone.utc).replace(tzinfo=None) if prediction_at and prediction_at.tzinfo else prediction_at) or _utcnow()
     machine.prediction_count = (machine.prediction_count or 0) + 1
-    machine.last_seen_at = _utcnow()
+    if machine.latest_prediction_at is None or ts >= machine.latest_prediction_at:
+        machine.latest_failure_probability = failure_probability
+        machine.latest_predicted_failure = predicted_failure
+        machine.latest_classification_threshold = classification_threshold
+        machine.latest_health_status = health_status
+        machine.latest_is_anomaly = is_anomaly
+        machine.latest_rul_cycles = rul_cycles
+        machine.latest_model_name = model_name
+        machine.latest_model_version = model_version
+        machine.latest_prediction_at = ts
+    if machine.last_seen_at is None or ts >= machine.last_seen_at:
+        machine.last_seen_at = ts
+
+
+def update_machine_metadata(
+    db: Session,
+    machine: Machine,
+    *,
+    updates: dict[str, Optional[str]],
+) -> Machine:
+    """Apply validated metadata updates to an active Machine row."""
+    allowed = {"name", "manufacturer", "model_number", "location", "description", "machine_type"}
+    for field, value in updates.items():
+        if field in allowed:
+            setattr(machine, field, value)
+    machine.updated_at = _utcnow()
+    db.flush()
+    return machine
+
+
+def archive_machine(
+    db: Session,
+    machine: Machine,
+    *,
+    archived_by_user_id: Optional[int],
+) -> Machine:
+    """Mark an active machine as archived while preserving historical predictions."""
+    now = _utcnow()
+    machine.is_archived = True
+    machine.archived_at = now
+    machine.archived_by_user_id = archived_by_user_id
+    machine.updated_at = now
+    db.flush()
+    return machine
+
+
+def restore_machine(db: Session, machine: Machine) -> Machine:
+    """Restore an archived machine back to active status."""
+    now = _utcnow()
+    machine.is_archived = False
+    machine.archived_at = None
+    machine.archived_by_user_id = None
+    machine.updated_at = now
+    db.flush()
+    return machine
 
 
 def get_machine_by_id(
@@ -107,30 +172,170 @@ def get_machine_list(
     *,
     organization_id: int,
     include_archived: bool = False,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
     health_status: Optional[str] = None,
     dataset: Optional[str] = None,
+    is_anomaly: Optional[bool] = None,
+    not_evaluated: Optional[bool] = None,
+    sort_by: str = "last_seen_at",
+    sort_order: str = "desc",
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[Machine], int]:
-    """Return machines scoped to `organization_id`, ordered by last_seen_at desc."""
+    """Return machines scoped to `organization_id` with search, filter, sort, and pagination."""
     stmt = select(Machine).where(Machine.organization_id == organization_id)
-    if not include_archived:
+
+    effective_status = status
+    if effective_status is None:
+        effective_status = "all" if include_archived else "active"
+    if effective_status == "active":
         stmt = stmt.where(Machine.is_archived.is_(False))
-    if health_status:
+    elif effective_status == "archived":
+        stmt = stmt.where(Machine.is_archived.is_(True))
+
+    if search:
+        escaped = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        stmt = stmt.where(
+            or_(
+                Machine.machine_id.ilike(pattern, escape="\\"),
+                Machine.name.ilike(pattern, escape="\\"),
+                Machine.location.ilike(pattern, escape="\\"),
+            )
+        )
+
+    if not_evaluated is True or health_status == "NOT_EVALUATED":
+        stmt = stmt.where(Machine.prediction_count == 0)
+    elif not_evaluated is False:
+        stmt = stmt.where(Machine.prediction_count > 0)
+
+    if health_status and health_status != "NOT_EVALUATED":
         stmt = stmt.where(Machine.latest_health_status == health_status)
     if dataset:
         stmt = stmt.where(Machine.dataset == dataset)
+    if is_anomaly is not None:
+        stmt = stmt.where(Machine.latest_is_anomaly.is_(is_anomaly))
 
     count_stmt = select(func.count()).select_from(stmt.subquery())
     total = db.scalar(count_stmt) or 0
 
+    sort_col_map = {
+        "name": func.coalesce(Machine.name, Machine.machine_id),
+        "created_at": Machine.first_seen_at,
+        "latest_prediction_at": Machine.latest_prediction_at,
+        "latest_risk_score": Machine.latest_failure_probability,
+        "last_seen_at": Machine.last_seen_at,
+    }
+    sort_col = sort_col_map.get(sort_by, Machine.last_seen_at)
+    order_fn = asc if sort_order == "asc" else desc
+    sec_order = asc(Machine.id) if sort_order == "asc" else desc(Machine.id)
+
     stmt = (
-        stmt.order_by(desc(Machine.last_seen_at), desc(Machine.id))
+        stmt.order_by(order_fn(sort_col), sec_order)
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
     machines = list(db.scalars(stmt).all())
     return machines, total
+
+
+def get_fleet_summary(db: Session, *, organization_id: int) -> dict:
+    """Return read-only organization-scoped fleet health and prediction counts."""
+    m_row = db.execute(
+        select(
+            func.count(Machine.id).label("total_machines"),
+            func.coalesce(func.sum(case((Machine.is_archived.is_(False), 1), else_=0)), 0).label("active_machines"),
+            func.coalesce(func.sum(case((Machine.is_archived.is_(True), 1), else_=0)), 0).label("archived_machines"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        ((Machine.is_archived.is_(False)) & (Machine.prediction_count == 0), 1),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("active_not_evaluated"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            (Machine.is_archived.is_(False))
+                            & (Machine.prediction_count > 0)
+                            & (Machine.latest_health_status == "HEALTHY"),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("active_low_risk"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            (Machine.is_archived.is_(False))
+                            & (Machine.prediction_count > 0)
+                            & (Machine.latest_health_status == "MODERATE RISK"),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("active_moderate_risk"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            (Machine.is_archived.is_(False))
+                            & (Machine.prediction_count > 0)
+                            & (Machine.latest_health_status == "HIGH RISK"),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("active_high_risk"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            (Machine.is_archived.is_(False))
+                            & (Machine.prediction_count > 0)
+                            & (Machine.latest_is_anomaly.is_(True)),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("active_anomaly_flagged"),
+        ).where(Machine.organization_id == organization_id)
+    ).one()
+
+    p_row = db.execute(
+        select(
+            func.count(PredictionRecord.id).label("total_predictions"),
+            func.max(PredictionRecord.predicted_at).label("latest_prediction_at"),
+        ).where(PredictionRecord.organization_id == organization_id)
+    ).one()
+
+    return {
+        "organization_id": organization_id,
+        "total_machines": int(m_row.total_machines or 0),
+        "active_machines": int(m_row.active_machines or 0),
+        "archived_machines": int(m_row.archived_machines or 0),
+        "active_not_evaluated": int(m_row.active_not_evaluated or 0),
+        "active_low_risk": int(m_row.active_low_risk or 0),
+        "active_moderate_risk": int(m_row.active_moderate_risk or 0),
+        "active_high_risk": int(m_row.active_high_risk or 0),
+        "active_anomaly_flagged": int(m_row.active_anomaly_flagged or 0),
+        "total_predictions": int(p_row.total_predictions or 0),
+        "total_predictions_includes_archived": True,
+        "latest_prediction_at": p_row.latest_prediction_at,
+    }
 
 
 # ---------------------------------------------------------------------------

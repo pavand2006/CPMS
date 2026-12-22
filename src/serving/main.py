@@ -30,7 +30,9 @@ import numpy as np
 import pandas as pd
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.responses import FileResponse, RedirectResponse
 
@@ -282,23 +284,96 @@ class PredictionHistoryPage(BaseModel):
     items: list[PredictionHistoryItem]
 
 
+def _validate_machine_identifier(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("machine_id must not be blank")
+    if any(ch in cleaned for ch in ("/", "\\", "?", "#", "%")) or any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError("machine_id contains unsupported characters")
+    return cleaned
+
+
 class MachineCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     machine_id: str = Field(..., min_length=1, max_length=64, examples=["M-1024"])
     dataset: Literal["cmapss", "ai4i"]
-    name: Optional[str] = Field(default=None, max_length=128)
+    name: Optional[str] = Field(default=None, max_length=120)
     machine_type: Optional[str] = Field(default=None, max_length=64)
+    manufacturer: Optional[str] = Field(default=None, max_length=128)
+    model_number: Optional[str] = Field(default=None, max_length=128)
+    location: Optional[str] = Field(default=None, max_length=128)
+    description: Optional[str] = Field(default=None, max_length=1000)
+
+    @field_validator("machine_id")
+    @classmethod
+    def _clean_machine_id(cls, v: str) -> str:
+        return _validate_machine_identifier(v)
+
+    @field_validator("name", "machine_type", "manufacturer", "model_number", "location", "description")
+    @classmethod
+    def _clean_optional_text(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
+
+    @model_validator(mode="after")
+    def _check_dataset_machine_type(self) -> "MachineCreateRequest":
+        if self.dataset == "ai4i" and self.machine_type is not None:
+            if self.machine_type not in {"L", "M", "H"}:
+                raise ValueError("AI4I machine_type must be one of: L, M, H")
+        return self
+
+
+class MachineUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = Field(default=None, max_length=120)
+    machine_type: Optional[str] = Field(default=None, max_length=64)
+    manufacturer: Optional[str] = Field(default=None, max_length=128)
+    model_number: Optional[str] = Field(default=None, max_length=128)
+    location: Optional[str] = Field(default=None, max_length=128)
+    description: Optional[str] = Field(default=None, max_length=1000)
+
+    @field_validator("name", "machine_type", "manufacturer", "model_number", "location", "description")
+    @classmethod
+    def _clean_optional_text(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
+
+    @model_validator(mode="after")
+    def _require_non_empty_update(self) -> "MachineUpdateRequest":
+        if not self.model_fields_set:
+            raise ValueError("At least one updatable field must be provided")
+        return self
 
 
 class MachineRecord(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    id: int
     organization_id: int
     machine_id: str
     dataset: str
     name: Optional[str] = None
     machine_type: Optional[str] = None
+    manufacturer: Optional[str] = None
+    model_number: Optional[str] = None
+    location: Optional[str] = None
+    description: Optional[str] = None
     is_archived: bool = False
+    created_by_user_id: Optional[int] = None
+    archived_by_user_id: Optional[int] = None
+    created_at: str
+    updated_at: Optional[str] = None
+    archived_at: Optional[str] = None
+    evaluation_state: Literal["NOT_EVALUATED", "EVALUATED"]
     latest_failure_probability: Optional[float]
+    latest_predicted_failure: Optional[bool] = None
+    latest_classification_threshold: Optional[float] = None
     latest_health_status: Optional[str]
     latest_is_anomaly: Optional[bool]
     latest_rul_cycles: Optional[float]
@@ -306,9 +381,31 @@ class MachineRecord(BaseModel):
     rul_unit: str
     is_sample: bool = False
     latest_model_name: Optional[str]
+    latest_model_version: Optional[str] = None
+    latest_prediction_at: Optional[str] = None
     prediction_count: int
     first_seen_at: str
     last_seen_at: str
+
+
+class MachineDetailResponse(MachineRecord):
+    latest_prediction: Optional[PredictionHistoryItem] = None
+
+
+class FleetSummaryResponse(BaseModel):
+    organization_id: int
+    total_machines: int
+    active_machines: int
+    archived_machines: int
+    active_not_evaluated: int
+    active_low_risk: int
+    active_moderate_risk: int
+    active_high_risk: int
+    active_anomaly_flagged: int
+    total_predictions: int
+    total_predictions_includes_archived: bool
+    latest_prediction_at: Optional[str] = None
+    risk_score_disclaimer: str
 
 
 class MachineListPage(BaseModel):
@@ -380,21 +477,37 @@ def _record_to_item(r) -> PredictionHistoryItem:
 
 def _machine_to_record(m) -> MachineRecord:
     rul_method, rul_unit = _rul_metadata_for_dataset(m.dataset)
+    evaluated = (m.prediction_count or 0) > 0
     return MachineRecord(
+        id=m.id,
         organization_id=m.organization_id,
         machine_id=m.machine_id,
         dataset=m.dataset,
         name=m.name,
         machine_type=m.machine_type,
+        manufacturer=m.manufacturer,
+        model_number=m.model_number,
+        location=m.location,
+        description=m.description,
         is_archived=bool(m.is_archived),
-        latest_failure_probability=m.latest_failure_probability,
-        latest_health_status=m.latest_health_status,
-        latest_is_anomaly=m.latest_is_anomaly,
-        latest_rul_cycles=m.latest_rul_cycles,
+        created_by_user_id=m.created_by_user_id,
+        archived_by_user_id=m.archived_by_user_id,
+        created_at=_format_utc_iso(m.first_seen_at),
+        updated_at=_format_utc_iso(m.updated_at) if m.updated_at else None,
+        archived_at=_format_utc_iso(m.archived_at) if m.archived_at else None,
+        evaluation_state="EVALUATED" if evaluated else "NOT_EVALUATED",
+        latest_failure_probability=m.latest_failure_probability if evaluated else None,
+        latest_predicted_failure=m.latest_predicted_failure if evaluated else None,
+        latest_classification_threshold=m.latest_classification_threshold if evaluated else None,
+        latest_health_status=m.latest_health_status if evaluated else None,
+        latest_is_anomaly=m.latest_is_anomaly if evaluated else None,
+        latest_rul_cycles=m.latest_rul_cycles if evaluated else None,
         rul_method=rul_method,
         rul_unit=rul_unit,
         is_sample=m.machine_id in SAMPLE_MACHINE_IDS,
-        latest_model_name=m.latest_model_name,
+        latest_model_name=m.latest_model_name if evaluated else None,
+        latest_model_version=m.latest_model_version if evaluated else None,
+        latest_prediction_at=_format_utc_iso(m.latest_prediction_at) if (evaluated and m.latest_prediction_at) else None,
         prediction_count=m.prediction_count or 0,
         first_seen_at=_format_utc_iso(m.first_seen_at),
         last_seen_at=_format_utc_iso(m.last_seen_at),
@@ -442,30 +555,57 @@ def _persist_prediction(
     machine: Machine,
     dataset: str,
     failure_probability: float,
+    predicted_failure: Optional[bool] = None,
+    classification_threshold: Optional[float] = None,
     health_status: str,
     is_anomaly: bool,
     anomaly_score: float,
     estimated_rul_cycles: Optional[float],
     recommended_action: str,
     model_name: Optional[str],
+    model_version: Optional[str] = None,
     shap_factors: list[dict],
     input_features: Optional[dict],
     submitted_by_user_id: Optional[int] = None,
 ) -> int:
-    """Write machine snapshot + prediction record inside one transaction."""
+    """Revalidate archive status and persist machine snapshot + prediction atomically."""
+    stmt = select(Machine).where(
+        Machine.id == machine.id,
+        Machine.organization_id == organization_id,
+    )
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update()
+    locked_machine = db.scalars(stmt).first()
+    if locked_machine is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Machine '{machine.machine_id}' is not registered in this organization",
+        )
+    db.refresh(locked_machine)
+    if locked_machine.is_archived:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Machine '{locked_machine.machine_id}' is archived and cannot accept predictions",
+        )
+
+    prediction_ts = datetime.now(timezone.utc).replace(tzinfo=None)
     crud.update_machine_snapshot(
         db,
-        machine,
+        locked_machine,
         failure_probability=failure_probability,
         health_status=health_status,
         is_anomaly=is_anomaly,
         rul_cycles=estimated_rul_cycles,
         model_name=model_name,
+        predicted_failure=predicted_failure,
+        classification_threshold=classification_threshold,
+        model_version=model_version,
+        prediction_at=prediction_ts,
     )
     record = crud.create_prediction_record(
         db,
         organization_id=organization_id,
-        machine=machine,
+        machine=locked_machine,
         dataset=dataset,
         failure_probability=failure_probability,
         health_status=health_status,
@@ -547,12 +687,15 @@ def run_ai4i_inference_and_persist(
         machine=machine,
         dataset="ai4i",
         failure_probability=round(prob, 4),
+        predicted_failure=predicted_failure,
+        classification_threshold=thr,
         health_status=status,
         is_anomaly=is_anomaly,
         anomaly_score=round(anomaly_score, 4),
         estimated_rul_cycles=rul_approx,
         recommended_action=action,
         model_name=model_name,
+        model_version=model_version,
         shap_factors=factors,
         input_features=row,
         submitted_by_user_id=submitted_by_user_id,
@@ -741,12 +884,15 @@ def run_cmapss_inference_and_persist(
         machine=machine,
         dataset="cmapss",
         failure_probability=round(prob, 4),
+        predicted_failure=predicted_failure,
+        classification_threshold=thr,
         health_status=status,
         is_anomaly=is_anomaly,
         anomaly_score=round(anomaly_score, 4),
         estimated_rul_cycles=round(rul, 1),
         recommended_action=action,
         model_name=model_name,
+        model_version=model_version,
         shap_factors=factors,
         input_features=reading.features,
         submitted_by_user_id=submitted_by_user_id,
@@ -791,28 +937,39 @@ def register_machine(
             status_code=409,
             detail=f"Machine '{payload.machine_id}' already exists in this organization",
         )
-    machine = crud.create_machine(
-        db,
-        organization_id=ctx.organization.id,
-        machine_id=payload.machine_id,
-        dataset=payload.dataset,
-        name=payload.name,
-        machine_type=payload.machine_type,
-        created_by_user_id=ctx.user.id,
-    )
-    db.flush()
-    db.add(
-        SecurityAuditEvent(
-            event_type="machine_registered",
-            actor_user_id=ctx.user.id,
+    try:
+        machine = crud.create_machine(
+            db,
             organization_id=ctx.organization.id,
-            target_type="machine",
-            target_id=payload.machine_id,
-            details={"dataset": payload.dataset},
-            created_at=datetime.now(timezone.utc),
+            machine_id=payload.machine_id,
+            dataset=payload.dataset,
+            name=payload.name,
+            machine_type=payload.machine_type,
+            manufacturer=payload.manufacturer,
+            model_number=payload.model_number,
+            location=payload.location,
+            description=payload.description,
+            created_by_user_id=ctx.user.id,
         )
-    )
-    db.commit()
+        db.flush()
+        db.add(
+            SecurityAuditEvent(
+                event_type="machine_registered",
+                actor_user_id=ctx.user.id,
+                organization_id=ctx.organization.id,
+                target_type="machine",
+                target_id=payload.machine_id,
+                details={"dataset": payload.dataset},
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Machine '{payload.machine_id}' already exists in this organization",
+        )
     db.refresh(machine)
     return _machine_to_record(machine)
 
@@ -848,19 +1005,37 @@ def predict_ai4i(
 
 
 # ---------------------------------------------------------------------------
-# /machines — read-only organization-scoped machine listing
+# /machines & /fleet/summary — read-only organization-scoped listings
 # ---------------------------------------------------------------------------
 @app.get("/machines")
 def list_machines(
+    search: Optional[str] = Query(None, max_length=128),
+    status: Optional[Literal["active", "archived", "all"]] = Query("active"),
+    health_status: Optional[str] = Query(None),
+    dataset: Optional[Literal["cmapss", "ai4i"]] = Query(None),
+    is_anomaly: Optional[bool] = Query(None),
+    not_evaluated: Optional[bool] = Query(None),
+    sort_by: Literal["name", "created_at", "latest_prediction_at", "latest_risk_score", "last_seen_at"] = Query("last_seen_at"),
+    sort_order: Literal["asc", "desc"] = Query("desc"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
     ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    """Read-only organization-scoped machine summary for the dashboard."""
+    """Read-only organization-scoped machine summary with search, filter, sort, and pagination."""
     machines, total = crud.get_machine_list(
         db,
         organization_id=ctx.organization.id,
-        page=1,
-        page_size=50,
+        status=status,
+        search=search,
+        health_status=health_status,
+        dataset=dataset,
+        is_anomaly=is_anomaly,
+        not_evaluated=not_evaluated,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        page=page,
+        page_size=page_size,
     )
     items = []
     for m in machines:
@@ -872,8 +1047,30 @@ def list_machines(
         items.append(rec)
     return {
         "total": total,
+        "page": page,
+        "page_size": page_size,
         "machines": items,
     }
+
+
+@app.get("/fleet/summary", response_model=FleetSummaryResponse)
+def get_fleet_summary(
+    ctx: AuthContext = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Return read-only organization-scoped fleet health and prediction counts."""
+    summary = crud.get_fleet_summary(db, organization_id=ctx.organization.id)
+    latest_ts = summary["latest_prediction_at"]
+    return FleetSummaryResponse(
+        **{
+            **summary,
+            "latest_prediction_at": _format_utc_iso(latest_ts) if latest_ts else None,
+            "risk_score_disclaimer": (
+                "Classifier risk scores are uncalibrated model estimates and do not represent "
+                "verified real-world failure probabilities."
+            ),
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -947,8 +1144,14 @@ def get_machine_history(
 # ---------------------------------------------------------------------------
 @app.get("/machines/db", response_model=MachineListPage)
 def list_machines_db(
+    search: Optional[str] = Query(None, max_length=128),
+    status: Optional[Literal["active", "archived", "all"]] = Query("active"),
     health_status: Optional[str] = Query(None),
-    dataset: Optional[str] = Query(None),
+    dataset: Optional[Literal["cmapss", "ai4i"]] = Query(None),
+    is_anomaly: Optional[bool] = Query(None),
+    not_evaluated: Optional[bool] = Query(None),
+    sort_by: Literal["name", "created_at", "latest_prediction_at", "latest_risk_score", "last_seen_at"] = Query("last_seen_at"),
+    sort_order: Literal["asc", "desc"] = Query("desc"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     ctx: AuthContext = Depends(require_auth),
@@ -957,8 +1160,14 @@ def list_machines_db(
     machines, total = crud.get_machine_list(
         db,
         organization_id=ctx.organization.id,
+        status=status,
+        search=search,
         health_status=health_status,
         dataset=dataset,
+        is_anomaly=is_anomaly,
+        not_evaluated=not_evaluated,
+        sort_by=sort_by,
+        sort_order=sort_order,
         page=page,
         page_size=page_size,
     )
@@ -983,4 +1192,153 @@ def get_machine_db(
     )
     if machine is None:
         raise HTTPException(status_code=404, detail=f"Machine '{machine_id}' not found")
+    return _machine_to_record(machine)
+
+
+@app.get("/machines/{machine_id}", response_model=MachineDetailResponse)
+def get_machine_detail(
+    machine_id: str,
+    ctx: AuthContext = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Return organization-scoped machine metadata and latest prediction details."""
+    machine = crud.get_machine_by_id(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=machine_id,
+    )
+    if machine is None:
+        raise HTTPException(status_code=404, detail=f"Machine '{machine_id}' not found")
+    latest = crud.get_latest_prediction_for_machine(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=machine_id,
+    )
+    base = _machine_to_record(machine).model_dump()
+    return MachineDetailResponse(
+        **base,
+        latest_prediction=_record_to_item(latest) if latest is not None else None,
+    )
+
+
+@app.patch("/machines/{machine_id}", response_model=MachineRecord)
+def update_machine(
+    machine_id: str,
+    payload: MachineUpdateRequest,
+    ctx: AuthContext = Depends(require_csrf),
+    _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
+    db: Session = Depends(get_db),
+):
+    """Update mutable metadata on an active machine (ADMIN/ENGINEER)."""
+    machine = crud.get_machine_by_id(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=machine_id,
+    )
+    if machine is None:
+        raise HTTPException(status_code=404, detail=f"Machine '{machine_id}' not found")
+    if machine.is_archived:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Machine '{machine_id}' is archived and cannot be edited until restored",
+        )
+    updates = payload.model_dump(exclude_unset=True)
+    if (
+        "machine_type" in updates
+        and updates["machine_type"] is not None
+        and machine.dataset == "ai4i"
+        and updates["machine_type"] not in {"L", "M", "H"}
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="AI4I machine_type must be one of: L, M, H",
+        )
+    crud.update_machine_metadata(db, machine, updates=updates)
+    db.add(
+        SecurityAuditEvent(
+            event_type="machine_updated",
+            actor_user_id=ctx.user.id,
+            organization_id=ctx.organization.id,
+            target_type="machine",
+            target_id=machine_id,
+            details={"updated_fields": sorted(updates.keys())},
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+    db.refresh(machine)
+    return _machine_to_record(machine)
+
+
+@app.post("/machines/{machine_id}/archive", response_model=MachineRecord)
+def archive_machine_endpoint(
+    machine_id: str,
+    ctx: AuthContext = Depends(require_csrf),
+    _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
+    db: Session = Depends(get_db),
+):
+    """Archive an active machine while preserving historical predictions (ADMIN/ENGINEER)."""
+    machine = crud.get_machine_by_id(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=machine_id,
+    )
+    if machine is None:
+        raise HTTPException(status_code=404, detail=f"Machine '{machine_id}' not found")
+    if machine.is_archived:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Machine '{machine_id}' is already archived",
+        )
+    crud.archive_machine(db, machine, archived_by_user_id=ctx.user.id)
+    db.add(
+        SecurityAuditEvent(
+            event_type="machine_archived",
+            actor_user_id=ctx.user.id,
+            organization_id=ctx.organization.id,
+            target_type="machine",
+            target_id=machine_id,
+            details={"archived": True},
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+    db.refresh(machine)
+    return _machine_to_record(machine)
+
+
+@app.post("/machines/{machine_id}/restore", response_model=MachineRecord)
+def restore_machine_endpoint(
+    machine_id: str,
+    ctx: AuthContext = Depends(require_csrf),
+    _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
+    db: Session = Depends(get_db),
+):
+    """Restore an archived machine back to active status (ADMIN/ENGINEER)."""
+    machine = crud.get_machine_by_id(
+        db,
+        organization_id=ctx.organization.id,
+        machine_id=machine_id,
+    )
+    if machine is None:
+        raise HTTPException(status_code=404, detail=f"Machine '{machine_id}' not found")
+    if not machine.is_archived:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Machine '{machine_id}' is not archived",
+        )
+    crud.restore_machine(db, machine)
+    db.add(
+        SecurityAuditEvent(
+            event_type="machine_restored",
+            actor_user_id=ctx.user.id,
+            organization_id=ctx.organization.id,
+            target_type="machine",
+            target_id=machine_id,
+            details={"restored": True},
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+    db.refresh(machine)
     return _machine_to_record(machine)

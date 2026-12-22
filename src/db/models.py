@@ -41,18 +41,31 @@ class Machine(Base):
     )
     machine_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
-    machine_type: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    machine_type: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     dataset: Mapped[str] = mapped_column(String(16), nullable=False, default="ai4i")
+    manufacturer: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    model_number: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    location: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_by_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    archived_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     latest_failure_probability: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    latest_predicted_failure: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    latest_classification_threshold: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     latest_health_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     latest_is_anomaly: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     latest_rul_cycles: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     latest_model_name: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    latest_model_version: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    latest_prediction_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     prediction_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     first_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)

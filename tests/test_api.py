@@ -477,7 +477,7 @@ def test_dashboard_empty_fleet_and_not_evaluated_machine_contract(auth_client):
     # Authenticated GET /machines on a fresh organization returns 200 with empty list
     m_empty = client.get("/machines")
     assert m_empty.status_code == 200
-    assert m_empty.json() == {"total": 0, "machines": []}
+    assert m_empty.json() == {"total": 0, "page": 1, "page_size": 50, "machines": []}
 
     # Registering a machine with no predictions yet yields null health_status (not HEALTHY)
     reg = client.post(

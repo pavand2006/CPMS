@@ -339,6 +339,32 @@ CPMS enforces strict organization-level multi-tenant isolation at both the API a
 
 ---
 
+## Machine Management & Fleet Operations (Stage 06D)
+
+Stage 06D extends CPMS with full organization-scoped machine lifecycle management and fleet analytics (`alembic` revision `d4e5f6a7b803`):
+
+- **Machine Metadata & Lifecycle**: `machines` stores optional `manufacturer`, `model_number`, `location`, `description`, `updated_at`, `archived_at`, `archived_by_user_id`, and latest prediction attribution (`latest_predicted_failure`, `latest_classification_threshold`, `latest_model_version`, `latest_prediction_at`). New machines start in `NOT_EVALUATED` state (`prediction_count = 0`).
+- **Machine Endpoints**:
+  - `POST /machines` (`ADMIN`/`ENGINEER` + CSRF): Register machine with immutable `organization_id`, `machine_id`, and `dataset`.
+  - `GET /machines` & `GET /machines/db` (`require_auth`): Organization-scoped search (`machine_id`, `name`, `location`), filtering (`dataset`, `status=active|archived|all`, `health_status`, `not_evaluated`, `is_anomaly`), sorting (`name`, `created_at`, `latest_prediction_at`, `latest_risk_score`, `last_seen_at`), and pagination.
+  - `GET /machines/{machine_id}` (`require_auth`): Full metadata + latest prediction details (`404` across orgs).
+  - `PATCH /machines/{machine_id}` (`ADMIN`/`ENGINEER` + CSRF): Update mutable metadata (`name`, `manufacturer`, `model_number`, `location`, `description`, `machine_type`); rejects archived machines (`409`) and immutable fields (`422`).
+  - `POST /machines/{machine_id}/archive` & `POST /machines/{machine_id}/restore` (`ADMIN`/`ENGINEER` + CSRF): Non-destructive archival preserving historical predictions; archived machines are excluded from default active views and blocked from predictions (`409`).
+  - `GET /fleet/summary` (`require_auth`): Organization-scoped active/archived/not-evaluated/risk-tier counts (latest prediction only; `total_predictions` includes archived machines).
+- **Concurrency Guarantees**: Uses unique constraint `(organization_id, machine_id)` for concurrent registration conflict handling (`409`), timestamp-guarded latest snapshot updates, and transactional archive revalidation before prediction persistence (`SELECT ... FOR UPDATE` on PostgreSQL; SQLite row refresh + transaction).
+- **Verification Status**: Automated suite `77 passed, 0 failed, 0 skipped` (`pytest tests/ -v`), manual browser acceptance `17/17` passed, Alembic revision `d4e5f6a7b803`.
+- **Migration Rollback**: Revert Stage 06D columns with `alembic downgrade c9d2e3f4a502`.
+- **Remaining Limitations (Not Yet Production-Ready)**:
+  - PostgreSQL integration and concurrency verification pending.
+  - SQLite archive-versus-prediction transaction safety review pending.
+  - Complete authenticated live API smoke testing pending.
+  - Email ownership verification pending (public invitation acceptance remains disabled with HTTP 503).
+  - Production-grade rate limiting pending.
+  - Docker model artifact configuration pending.
+  - Security audit scheduled for Stage 06E.
+
+---
+
 ## License
 
 This project is licensed under the Apache 2.0 License.
