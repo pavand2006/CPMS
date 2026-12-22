@@ -245,6 +245,7 @@ def update_member_role(
     if payload.role not in VALID_ROLES:
         raise HTTPException(status_code=422, detail="Invalid role")
 
+    crud.begin_immediate_write_tx(db)
     membership = (
         db.query(OrganizationMembership)
         .filter(
@@ -297,6 +298,7 @@ def remove_organization_member(
     if ctx.role != "ADMIN":
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
+    crud.begin_immediate_write_tx(db)
     membership = (
         db.query(OrganizationMembership)
         .filter(

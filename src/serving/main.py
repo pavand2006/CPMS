@@ -16,7 +16,9 @@ Endpoints:
 from __future__ import annotations
 
 import logging
+import math
 import os
+import secrets
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -28,22 +30,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Query
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from starlette.responses import FileResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from src.auth.deps import (
     SESSION_COOKIE_NAME,
     AuthContext,
     get_allowed_origins,
+    is_cookie_secure,
     require_auth,
     require_csrf,
     require_roles,
     resolve_auth_context,
+)
+from src.auth.rate_limit import (
+    MUTATION_MAX_PER_USER,
+    MUTATION_WINDOW_SECONDS,
+    PREDICT_MAX_PER_USER,
+    PREDICT_WINDOW_SECONDS,
+    mutation_limiter,
+    predict_limiter,
 )
 from src.auth.routes import router as auth_router
 from src.db import crud
@@ -191,25 +203,127 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(orgs_router)
 
+_NO_STORE_PREFIXES = ("/machines", "/fleet", "/history", "/models", "/orgs", "/audit-events")
+
+
+@app.exception_handler(RequestValidationError)
+async def _safe_validation_exception_handler(_request: Request, exc: RequestValidationError):
+    def _sanitize(obj):
+        if isinstance(obj, float) and not math.isfinite(obj):
+            return str(obj)
+        if isinstance(obj, BaseException):
+            return str(obj)
+        if isinstance(obj, dict):
+            return {k: _sanitize(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [_sanitize(v) for v in obj]
+        return obj
+
+    return JSONResponse(status_code=422, content={"detail": _sanitize(exc.errors())})
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+
+    if os.getenv("ENVIRONMENT", "development").strip().lower() == "production" and is_cookie_secure():
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
+    path = request.url.path
+    if not path.startswith(("/docs", "/redoc", "/openapi.json")):
+        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    if path.startswith(_NO_STORE_PREFIXES):
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("Pragma", "no-cache")
+    return response
+
+
+def _serve_html_with_nonce(path: Path) -> HTMLResponse:
+    nonce = secrets.token_urlsafe(16)
+    html = path.read_text(encoding="utf-8")
+    html = html.replace("<script>", f'<script nonce="{nonce}">', 1)
+    resp = HTMLResponse(content=html, status_code=200)
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Content-Security-Policy"] = (
+        f"default-src 'self'; script-src 'self' 'nonce-{nonce}'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; frame-ancestors 'none'; object-src 'none'; "
+        "base-uri 'self'; form-action 'self'"
+    )
+    return resp
+
+
+def _enforce_rate_limit(limiter, key: str, *, limit: int, window_seconds: int) -> None:
+    allowed, retry_after = limiter.check(key, limit=limit, window_seconds=window_seconds)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please slow down and try again.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    limiter.record(key, window_seconds=window_seconds)
+
 
 # ---------------------------------------------------------------------------
 # Pydantic schemas — request bodies
 # ---------------------------------------------------------------------------
 class SensorReading(BaseModel):
-    machine_id: str = Field(..., examples=["M-1024"])
+    machine_id: str = Field(..., min_length=1, max_length=64, examples=["M-1024"])
     features: dict[str, float] = Field(
-        ..., description="Engineered feature vector matching the classifier's feature columns"
+        ...,
+        max_length=128,
+        description="Engineered feature vector matching the classifier's feature columns",
     )
+
+    @field_validator("machine_id")
+    @classmethod
+    def _clean_id(cls, v: str) -> str:
+        return _validate_machine_identifier(v)
+
+    @field_validator("features")
+    @classmethod
+    def _validate_finite_features(cls, v: dict[str, float]) -> dict[str, float]:
+        if len(v) > 128:
+            raise ValueError("features must not exceed 128 entries")
+        for k, val in v.items():
+            if not isinstance(k, str) or len(k) > 64:
+                raise ValueError("Invalid feature name")
+            if not math.isfinite(val):
+                raise ValueError(f"Feature '{k}' must be a finite number")
+        return v
 
 
 class AI4IReading(BaseModel):
-    machine_id: str = Field(..., examples=["L47181"])
+    machine_id: str = Field(..., min_length=1, max_length=64, examples=["L47181"])
     air_temp_k: float
     process_temp_k: float
     rotational_speed_rpm: float
     torque_nm: float
     tool_wear_min: float
-    type: str = Field(..., description="Product quality variant: L, M, or H")
+    type: Literal["L", "M", "H"] = Field(..., description="Product quality variant: L, M, or H")
+
+    @field_validator("machine_id")
+    @classmethod
+    def _clean_id(cls, v: str) -> str:
+        return _validate_machine_identifier(v)
+
+    @field_validator(
+        "air_temp_k",
+        "process_temp_k",
+        "rotational_speed_rpm",
+        "torque_nm",
+        "tool_wear_min",
+    )
+    @classmethod
+    def _validate_finite_sensor(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("Sensor reading must be a finite number")
+        return v
 
 
 # ---------------------------------------------------------------------------
@@ -449,10 +563,10 @@ def _health_status(prob: float) -> str:
 
 def _recommended_action(status: str, is_anomaly: bool) -> str:
     if status == "HIGH RISK":
-        return "Schedule preventive maintenance immediately."
+        return "Elevated model-estimated risk detected. Prioritize inspection by qualified maintenance personnel."
     if status == "MODERATE RISK" or is_anomaly:
-        return "Increase monitoring frequency and inspect at next opportunity."
-    return "No action needed — continue normal operation."
+        return "Moderate model-estimated risk or anomalous telemetry detected. Inspect at the next scheduled maintenance window."
+    return "Model-estimated risk is below the configured alert threshold. Continue scheduled inspections and routine maintenance."
 
 
 def _record_to_item(r) -> PredictionHistoryItem:
@@ -569,6 +683,7 @@ def _persist_prediction(
     submitted_by_user_id: Optional[int] = None,
 ) -> int:
     """Revalidate archive status and persist machine snapshot + prediction atomically."""
+    crud.begin_immediate_write_tx(db)
     stmt = select(Machine).where(
         Machine.id == machine.id,
         Machine.organization_id == organization_id,
@@ -577,12 +692,14 @@ def _persist_prediction(
         stmt = stmt.with_for_update()
     locked_machine = db.scalars(stmt).first()
     if locked_machine is None:
+        db.rollback()
         raise HTTPException(
             status_code=404,
             detail=f"Machine '{machine.machine_id}' is not registered in this organization",
         )
     db.refresh(locked_machine)
     if locked_machine.is_archived:
+        db.rollback()
         raise HTTPException(
             status_code=409,
             detail=f"Machine '{locked_machine.machine_id}' is archived and cannot accept predictions",
@@ -728,14 +845,14 @@ def run_ai4i_inference_and_persist(
 @app.get("/login")
 def get_login_page():
     if LOGIN_PATH.exists():
-        return FileResponse(LOGIN_PATH, media_type="text/html")
+        return _serve_html_with_nonce(LOGIN_PATH)
     raise HTTPException(404, "Login page not found.")
 
 
 @app.get("/register")
 def get_register_page():
     if REGISTER_PATH.exists():
-        return FileResponse(REGISTER_PATH, media_type="text/html")
+        return _serve_html_with_nonce(REGISTER_PATH)
     raise HTTPException(404, "Registration page not found.")
 
 
@@ -748,10 +865,7 @@ def get_dashboard(
     if resolve_auth_context(db, cpms_session) is None:
         return RedirectResponse(url="/login", status_code=302)
     if DASHBOARD_PATH.exists():
-        resp = FileResponse(DASHBOARD_PATH, media_type="text/html")
-        resp.headers["Cache-Control"] = "no-store"
-        resp.headers["Pragma"] = "no-cache"
-        return resp
+        return _serve_html_with_nonce(DASHBOARD_PATH)
     return {"message": "Predictive Maintenance API", "docs": "/docs"}
 
 
@@ -927,6 +1041,12 @@ def register_machine(
     db: Session = Depends(get_db),
 ):
     """Register a machine within the caller's active organization (ADMIN/ENGINEER)."""
+    _enforce_rate_limit(
+        mutation_limiter,
+        f"machine_reg:u{ctx.user.id}",
+        limit=MUTATION_MAX_PER_USER,
+        window_seconds=MUTATION_WINDOW_SECONDS,
+    )
     existing = crud.get_machine_by_id(
         db,
         organization_id=ctx.organization.id,
@@ -981,6 +1101,12 @@ def predict(
     _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
     db: Session = Depends(get_db),
 ):
+    _enforce_rate_limit(
+        predict_limiter,
+        f"predict:u{ctx.user.id}",
+        limit=PREDICT_MAX_PER_USER,
+        window_seconds=PREDICT_WINDOW_SECONDS,
+    )
     return run_cmapss_inference_and_persist(
         reading,
         db,
@@ -996,6 +1122,12 @@ def predict_ai4i(
     _role_ctx: AuthContext = Depends(require_roles("ADMIN", "ENGINEER")),
     db: Session = Depends(get_db),
 ):
+    _enforce_rate_limit(
+        predict_limiter,
+        f"predict:u{ctx.user.id}",
+        limit=PREDICT_MAX_PER_USER,
+        window_seconds=PREDICT_WINDOW_SECONDS,
+    )
     return run_ai4i_inference_and_persist(
         reading,
         db,
@@ -1278,6 +1410,7 @@ def archive_machine_endpoint(
     db: Session = Depends(get_db),
 ):
     """Archive an active machine while preserving historical predictions (ADMIN/ENGINEER)."""
+    crud.begin_immediate_write_tx(db)
     machine = crud.get_machine_by_id(
         db,
         organization_id=ctx.organization.id,
@@ -1315,6 +1448,7 @@ def restore_machine_endpoint(
     db: Session = Depends(get_db),
 ):
     """Restore an archived machine back to active status (ADMIN/ENGINEER)."""
+    crud.begin_immediate_write_tx(db)
     machine = crud.get_machine_by_id(
         db,
         organization_id=ctx.organization.id,

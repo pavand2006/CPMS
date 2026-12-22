@@ -352,16 +352,27 @@ Stage 06D extends CPMS with full organization-scoped machine lifecycle managemen
   - `POST /machines/{machine_id}/archive` & `POST /machines/{machine_id}/restore` (`ADMIN`/`ENGINEER` + CSRF): Non-destructive archival preserving historical predictions; archived machines are excluded from default active views and blocked from predictions (`409`).
   - `GET /fleet/summary` (`require_auth`): Organization-scoped active/archived/not-evaluated/risk-tier counts (latest prediction only; `total_predictions` includes archived machines).
 - **Concurrency Guarantees**: Uses unique constraint `(organization_id, machine_id)` for concurrent registration conflict handling (`409`), timestamp-guarded latest snapshot updates, and transactional archive revalidation before prediction persistence (`SELECT ... FOR UPDATE` on PostgreSQL; SQLite row refresh + transaction).
-- **Verification Status**: Automated suite `77 passed, 0 failed, 0 skipped` (`pytest tests/ -v`), manual browser acceptance `17/17` passed, Alembic revision `d4e5f6a7b803`.
+- **Verification Status**: Automated suite `82 passed, 0 failed, 0 skipped` (`pytest tests/ -v`), Stage 06E manual browser acceptance `16/16` passed (Stage 06D `17/17` passed), 21/21 authenticated live API smoke test passed, Alembic revision `d4e5f6a7b803`.
+- **Evaluation & Metric Notes**:
+  - Earlier project experiments used the broader AI4I 2020 dataset before Stage 05A/05B introduced strict stratified train/validation/test partitioning; do not describe the AI4I dataset as unseen across the entire project history.
+  - Classifier leaderboard PR metrics use `sklearn.metrics.average_precision_score` (average precision), not trapezoidal PR-AUC.
+- **Security Hardening (Stage 06E)**:
+  - Per-request CSP nonces on HTML pages, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, and `Cache-Control: no-store` on authenticated operational endpoints.
+  - `NaN`/`Infinity` rejection, bounded feature vectors (`<= 128`), rate limiting on prediction/machine endpoints (`429` + `Retry-After`), and SQLite `BEGIN IMMEDIATE` write linearization for archive-vs-prediction and last-admin protection.
+  - Non-guarantee prediction messaging (`_recommended_action`, fleet alert unevaluated counts, `<0.01%` precision formatting, non-causal SHAP labeling).
+  - See [SECURITY.md](SECURITY.md) for supported controls and reporting guidance.
 - **Migration Rollback**: Revert Stage 06D columns with `alembic downgrade c9d2e3f4a502`.
 - **Remaining Limitations (Not Yet Production-Ready)**:
-  - PostgreSQL integration and concurrency verification pending.
-  - SQLite archive-versus-prediction transaction safety review pending.
-  - Complete authenticated live API smoke testing pending.
-  - Email ownership verification pending (public invitation acceptance remains disabled with HTTP 503).
-  - Production-grade rate limiting pending.
-  - Docker model artifact configuration pending.
-  - Security audit scheduled for Stage 06E.
+  1. PostgreSQL integration and concurrency verification pending.
+  2. Distributed production-grade rate limiting (Redis/WAF) pending.
+  3. Email ownership verification pending (public invitation acceptance remains disabled with HTTP 503).
+  4. Secure packaging of validated Stage 05B model artifacts (`Dockerfile` still references original `models/` and `models_ai4i/`) pending.
+  5. Dependency vulnerability scanning pending (`pip check` verifies dependency resolution only).
+  6. Further verification of concurrent session revocation pending.
+  7. Further verification of organization switching concurrent with mutations pending.
+  8. Request-body size limit verification pending.
+  9. Production HTTPS, secrets management, and infrastructure hardening pending.
+  10. Repository ownership, licensing, and public-release review pending.
 
 ---
 

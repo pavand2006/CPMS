@@ -1,10 +1,12 @@
 """Organization-scoped CRUD helpers — all queries enforce `organization_id`."""
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import asc, case, desc, func, or_, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from src.db.models import Machine, PredictionRecord, SecurityAuditEvent
@@ -12,6 +14,23 @@ from src.db.models import Machine, PredictionRecord, SecurityAuditEvent
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def begin_immediate_write_tx(db: Session, *, max_attempts: int = 8) -> None:
+    """Acquire an immediate write lock on SQLite to linearize read-modify-write checks."""
+    if db.bind is not None and db.bind.dialect.name == "sqlite":
+        if db.in_transaction():
+            db.commit()
+        for attempt in range(max_attempts):
+            try:
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                return
+            except OperationalError as exc:
+                if "locked" in str(exc).lower() and attempt < max_attempts - 1:
+                    db.rollback()
+                    time.sleep(0.015 * (attempt + 1))
+                    continue
+                raise
 
 
 # ---------------------------------------------------------------------------

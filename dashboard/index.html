@@ -354,6 +354,14 @@ function isHeuristicRul(item) {
   return item.rul_method === "tool_wear_linear_heuristic" || item.dataset === "ai4i";
 }
 
+function formatRiskPct(probVal) {
+  if (probVal == null) return "—";
+  const pct = Number(probVal) * 100;
+  if (Number(probVal) > 0 && pct < 0.01) return "<0.01%";
+  if (pct < 1 && pct > 0) return `${pct.toFixed(2)}%`;
+  return `${pct.toFixed(1)}%`;
+}
+
 function renderSidebar() {
   const hi = fleetSummary ? fleetSummary.active_high_risk : fleet.filter(m => m.health_status === "HIGH RISK").length;
   const mod = fleetSummary ? fleetSummary.active_moderate_risk : fleet.filter(m => m.health_status === "MODERATE RISK").length;
@@ -402,7 +410,7 @@ function renderSidebar() {
 
     const pct = document.createElement("div");
     pct.className = "pct";
-    pct.textContent = probVal != null ? `${(probVal * 100).toFixed(1)}%` : "—";
+    pct.textContent = formatRiskPct(probVal);
     btn.appendChild(pct);
 
     listEl.appendChild(btn);
@@ -416,13 +424,19 @@ function renderAlerts() {
   if (!container) return;
 
   if (count === 0) {
+    const unevalCount = fleetSummary
+      ? fleetSummary.active_not_evaluated
+      : fleet.filter(m => !m.is_archived && !hasPredictions(m)).length;
+    const emptyMsg = unevalCount > 0
+      ? `0 active alerts among evaluated units (${unevalCount} active unit${unevalCount === 1 ? "" : "s"} not yet evaluated).`
+      : "0 active alerts among evaluated units. Model risk scores are decision-support estimates, not safety guarantees.";
     container.innerHTML = `
       <div class="alert-box">
         <div class="alert-header">
           <h3>Fleet Alert Summary</h3>
           <span style="font-size:11px; color:var(--risk-ok);">No active alerts</span>
         </div>
-        <div class="alert-empty">0 critical alerts — all stored units are within normal thresholds.</div>
+        <div class="alert-empty">${escapeHtml(emptyMsg)}</div>
       </div>
     `;
     return;
@@ -769,8 +783,8 @@ function renderMain() {
   const statusText = evaluated ? (m.health_status ?? m.latest_health_status) : "Not Evaluated";
   const rc = evaluated ? riskClass(statusText) : "dim";
   const probVal = evaluated ? (m.failure_probability ?? m.latest_failure_probability) : null;
-  const pct = probVal != null ? (probVal * 100).toFixed(1) : "—";
-  const pctClamped = probVal != null ? Math.min(Math.max(Number(pct) || 0, 0), 100) : 0;
+  const pctDisplay = formatRiskPct(probVal);
+  const pctClamped = probVal != null ? Math.min(Math.max(Number(probVal) * 100, 0), 100) : 0;
   const rulRaw = evaluated ? (m.estimated_rul_cycles ?? m.latest_rul_cycles) : null;
   const rulVal = rulRaw != null ? Number(rulRaw).toFixed(1) : "—";
   const heuristic = isHeuristicRul(m);
@@ -836,7 +850,7 @@ function renderMain() {
     <div class="grid">
       <div class="card">
         <div class="label">Model-estimated risk score</div>
-        <div class="value ${rc}">${escapeHtml(pct)}${probVal != null ? '<span class="unit">%</span>' : ""}</div>
+        <div class="value ${rc}">${escapeHtml(pctDisplay)}</div>
         <div class="bar-track"><div class="bar-fill" style="width:${pctClamped}%; background: var(--risk-${rc === "hi" ? "high" : rc === "mod" ? "mod" : rc === "ok" ? "ok" : "dim"})"></div></div>
         <div class="sub">${evaluated ? `Threshold: ${m.classification_threshold != null ? escapeHtml((m.classification_threshold * 100).toFixed(0) + "%") : "50%"} &bull; ${m.predicted_failure ? "Failure Predicted" : "Below Threshold"}` : "No predictions recorded yet"}</div>
       </div>
@@ -848,19 +862,19 @@ function renderMain() {
       <div class="card">
         <div class="label">Anomaly status</div>
         <div class="value ${!evaluated ? "dim" : (isAnom ? "mod" : "ok")}">${!evaluated ? "Not Evaluated" : (isAnom ? "Flagged" : "Normal")}</div>
-        <div class="sub">${evaluated ? `score ${escapeHtml(anomalyScore)}` : "No predictions recorded yet"}</div>
+        <div class="sub">${evaluated ? `score ${escapeHtml(anomalyScore)} &bull; telemetry outlier check (not a confirmed fault)` : "No predictions recorded yet"}</div>
       </div>
     </div>
 
     <div class="section">
       <h2>
-        <span>Top contributing factors (SHAP)</span>
+        <span>Top contributing factors (SHAP — non-causal attributions)</span>
         <span style="font-size:11px; font-weight:400; color:var(--text-dim);">${escapeHtml(m.explanation_method || (factors[0]?.method) || "shap_tree_explainer")}</span>
       </h2>
       <div id="shapFactorsContainer"></div>
     </div>
 
-    <div class="action-banner ${rc}">${escapeHtml(evaluated ? (m.recommended_action || "No action required.") : "Not Evaluated — Submit sensor telemetry below to run the first prediction.")}</div>
+    <div class="action-banner ${rc}">${escapeHtml(evaluated ? (m.recommended_action || "Model-estimated risk is below the configured alert threshold. Continue scheduled inspections and routine maintenance.") : "No prediction available. Submit valid sensor data to evaluate this machine.")}</div>
 
     ${buildInteractiveFormHtml(m.machine_id)}
     ${buildHistoryAndMetricsHtml(m.machine_id)}

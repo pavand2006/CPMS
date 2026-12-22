@@ -85,3 +85,12 @@ LOGIN_MAX_IP = 20
 
 REGISTER_WINDOW_SECONDS = 300
 REGISTER_MAX_IP = 10
+
+predict_limiter = BoundedSlidingWindowLimiter(max_keys=10_000)
+mutation_limiter = BoundedSlidingWindowLimiter(max_keys=10_000)
+
+PREDICT_WINDOW_SECONDS = 60
+PREDICT_MAX_PER_USER = 60
+
+MUTATION_WINDOW_SECONDS = 60
+MUTATION_MAX_PER_USER = 30
