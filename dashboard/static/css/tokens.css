@@ -17,8 +17,10 @@
   --text-muted: #7B879B;
 
   /* Brand & Semantic Status */
-  --brand-primary: #3B82F6;
-  --brand-hover: #2563EB;
+  --brand-primary: #1D4ED8;
+  --brand-hover: #1E40AF;
+  --brand-active: #1E3A8A;
+  --brand-accent: #3B82F6;
   --brand-soft: rgba(59, 130, 246, 0.14);
 
   --risk-low: #10B981;

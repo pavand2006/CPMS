@@ -11,6 +11,7 @@ const initialState = {
   fleetSummary: null,
   activeMachineId: null,
   historyFilterMachine: null,
+  pendingCompatFilter: null,
   apiConnected: false,
   loading: false,
   error: null,
@@ -62,6 +63,7 @@ export function beginOrgSwitch() {
     fleetSummary: null,
     activeMachineId: null,
     historyFilterMachine: null,
+    pendingCompatFilter: null,
     error: null,
   });
   return { orgToken: nextToken, signal: activeAbortController.signal };

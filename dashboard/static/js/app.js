@@ -6,6 +6,7 @@ import { createRouter, ROUTES } from "./router.js";
 import { beginOrgSwitch, currentOrgToken, getState, nextRequestSignal, setState } from "./store.js";
 import { escapeHtml } from "./utils.js";
 import { mountLegacyCompatView } from "./views/legacy_compat.js";
+import { mountOverviewView } from "./views/overview.js";
 
 setCsrfProvider(() => getState().csrfToken);
 
@@ -148,6 +149,10 @@ function mountCurrentRoute() {
       </div>
     `;
     return null;
+  }
+
+  if (activeRouteState.name === "overview") {
+    return mountOverviewView(root);
   }
 
   return mountLegacyCompatView(root, {

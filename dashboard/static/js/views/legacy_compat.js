@@ -74,6 +74,22 @@ export function mountLegacyCompatView(root, { route, reloadFleet }) {
     renderMachineList(fleet, activeId);
     renderMainPanel(fleet, summary, activeId);
     bindFilterEvents();
+
+    const pendingFilter = getState().pendingCompatFilter;
+    if (pendingFilter) {
+      setState({ pendingCompatFilter: null });
+      if (pendingFilter.action === "register") {
+        document.getElementById("reg-machine-id")?.focus();
+      } else {
+        const stEl = document.getElementById("filterStatus");
+        const rEl = document.getElementById("filterRisk");
+        if (stEl && pendingFilter.status) stEl.value = pendingFilter.status;
+        if (rEl && pendingFilter.health_status) rEl.value = pendingFilter.health_status;
+        if (stEl || rEl) {
+          (rEl || stEl).dispatchEvent(new Event("change"));
+        }
+      }
+    }
   }
 
   function renderMachineList(fleet, activeId) {

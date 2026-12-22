@@ -1,6 +1,7 @@
 /** Persistent CPMS Application Shell: Sidebar, Topbar, Org Switcher & Drawer. */
 import { escapeHtml } from "../utils.js";
 import { getState, isAdmin, subscribe } from "../store.js";
+import { renderIconSvg } from "./icons.js";
 
 const WORKSPACE_NAV = [
   { id: "overview", label: "Overview", hash: "#overview" },
@@ -11,9 +12,9 @@ const WORKSPACE_NAV = [
 ];
 
 const OPERATIONS_FUTURE = [
-  { label: "Live Monitoring" },
-  { label: "Alerts" },
-  { label: "Maintenance" },
+  { id: "monitoring", label: "Live Monitoring" },
+  { id: "alerts", label: "Alerts" },
+  { id: "maintenance", label: "Maintenance" },
 ];
 
 export function initShell({ onSwitchOrg, onLogout }) {
@@ -79,7 +80,7 @@ export function initShell({ onSwitchOrg, onLogout }) {
     const workspaceItems = WORKSPACE_NAV.map(item => `
       <li>
         <a class="nav-link" href="${item.hash}" ${activeNavId === item.id ? 'aria-current="page"' : ""}>
-          <span>${escapeHtml(item.label)}</span>
+          <span style="display:inline-flex; align-items:center; gap:9px;">${renderIconSvg(item.id, 15)}<span>${escapeHtml(item.label)}</span></span>
         </a>
       </li>
     `).join("");
@@ -87,7 +88,7 @@ export function initShell({ onSwitchOrg, onLogout }) {
     const futureItems = OPERATIONS_FUTURE.map(item => `
       <li>
         <span class="nav-disabled" aria-disabled="true" title="Planned for a future stage">
-          <span>${escapeHtml(item.label)}</span>
+          <span style="display:inline-flex; align-items:center; gap:9px;">${renderIconSvg(item.id, 15)}<span>${escapeHtml(item.label)}</span></span>
           <span class="coming-soon-tag">Coming Soon</span>
         </span>
       </li>
@@ -96,7 +97,7 @@ export function initShell({ onSwitchOrg, onLogout }) {
     const adminItems = isAdmin()
       ? `<li>
           <a class="nav-link" href="#organization" ${activeNavId === "organization" ? 'aria-current="page"' : ""}>
-            <span>Organization Admin</span>
+            <span style="display:inline-flex; align-items:center; gap:9px;">${renderIconSvg("organization", 15)}<span>Organization Admin</span></span>
           </a>
         </li>`
       : "";
@@ -104,7 +105,7 @@ export function initShell({ onSwitchOrg, onLogout }) {
     const accountItem = `
       <li>
         <a class="nav-link" href="#account" ${activeNavId === "account" ? 'aria-current="page"' : ""}>
-          <span>Account Settings</span>
+          <span style="display:inline-flex; align-items:center; gap:9px;">${renderIconSvg("account", 15)}<span>Account Settings</span></span>
         </a>
       </li>
     `;

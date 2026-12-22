@@ -33,6 +33,10 @@
   background: var(--brand-hover);
 }
 
+.btn-primary:active:not(:disabled), .btn-predict:active:not(:disabled) {
+  background: var(--brand-active);
+}
+
 .btn-secondary {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
