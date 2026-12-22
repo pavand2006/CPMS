@@ -354,9 +354,10 @@ def test_prediction_messaging_and_dashboard_guidance():
     assert "No action needed" not in low_msg
     assert "scheduled inspections" in low_msg
 
-    dash_html = (Path(__file__).resolve().parents[1] / "dashboard" / "index.html").read_text(encoding="utf-8")
-    assert "formatRiskPct" in dash_html
-    assert "<0.01%" in dash_html
-    assert "not yet evaluated" in dash_html
-    assert "non-causal attributions" in dash_html
-    assert "all stored units are within normal thresholds" not in dash_html
+    utils_js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "js" / "utils.js").read_text(encoding="utf-8")
+    compat_js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "js" / "views" / "legacy_compat.js").read_text(encoding="utf-8")
+    assert "formatRiskPct" in utils_js
+    assert "<0.01%" in utils_js
+    assert "not yet evaluated" in compat_js
+    assert "non-causal attributions" in compat_js
+    assert "all stored units are within normal thresholds" not in compat_js

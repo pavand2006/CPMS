@@ -374,6 +374,14 @@ Stage 06D extends CPMS with full organization-scoped machine lifecycle managemen
   9. Production HTTPS, secrets management, and infrastructure hardening pending.
   10. Repository ownership, licensing, and public-release review pending.
 
+- **Repository Structure (Stage 07B Modular Frontend)**:
+  - `dashboard/index.html`: Semantic CPMS application shell (`skip-link`, persistent sidebar, topbar, `#appContent`, `#toastRegion`).
+  - `dashboard/static/assets/`: Minimal CPMS SVG `logo.svg` and `favicon.svg`.
+  - `dashboard/static/css/`: `tokens.css`, `base.css`, `components.css`, `layout.css`, `responsive.css` (dark-first industrial palette, local system fonts).
+  - `dashboard/static/js/`: `app.js` (bootstrap), `api.js` (same-origin CSRF/error client), `store.js` (in-memory state + `activeOrgToken` race guard), `router.js` (hash routing `#overview`, `#machines`, `#machine/<id>`, `#predictions`, `#history`, `#analytics`, `#organization`, `#account`), `utils.js`, `components/{shell,toast}.js`, and `views/legacy_compat.js` (temporary compatibility adapter preserving Stage 06D/06E workflows until incremental removal in Stages 07C–07F).
+  - FastAPI mounts `dashboard/static` at `/static` with `Cache-Control: public, max-age=300` while preserving `Cache-Control: no-store` on `/dashboard` and API routes.
+  - **Stage 07B Verification**: Automated suite `84 passed, 0 failed, 0 skipped`, authenticated live HTTP integration passed (including AI4I, C-MAPSS, and multi-org switching), manual browser acceptance `23/23` applicable checks passed (desktop, tablet, mobile drawer). Contrast audit: primary/secondary/muted text and risk badges pass WCAG AA (`>=4.5:1`); white on `#3B82F6` primary buttons (`3.68:1`) and full keyboard/screen-reader accessibility remain scheduled for Stage 07C/07G refinement.
+
 ---
 
 ## License

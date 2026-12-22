@@ -1,0 +1,76 @@
+/* CPMS Design System Tokens — Dark-First Industrial SaaS */
+:root {
+  /* Core Surfaces */
+  --bg-canvas: #0B0F19;
+  --bg-surface: #151B28;
+  --bg-elevated: #1E2638;
+  --bg-hover: #252F45;
+
+  /* Borders & Focus */
+  --border-subtle: #2A3447;
+  --border-strong: #3A4760;
+  --focus-ring: #60A5FA;
+
+  /* Typography */
+  --text-primary: #F1F5F9;
+  --text-secondary: #94A3B8;
+  --text-muted: #7B879B;
+
+  /* Brand & Semantic Status */
+  --brand-primary: #3B82F6;
+  --brand-hover: #2563EB;
+  --brand-soft: rgba(59, 130, 246, 0.14);
+
+  --risk-low: #10B981;
+  --risk-low-bg: rgba(16, 185, 129, 0.14);
+  --risk-mod: #F59E0B;
+  --risk-mod-bg: rgba(245, 158, 11, 0.14);
+  --risk-high: #EF4444;
+  --risk-high-bg: rgba(239, 68, 68, 0.14);
+  --state-uneval: #94A3B8;
+  --state-uneval-bg: rgba(100, 116, 139, 0.18);
+
+  /* Font Stacks (Local System Only) */
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
+
+  /* Spacing Scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-pill: 9999px;
+
+  /* Elevation & Motion */
+  --shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --transition-fast: 140ms ease;
+
+  /* Layout */
+  --sidebar-width: 268px;
+  --topbar-height: 60px;
+  --content-max-width: 1320px;
+
+  /* Legacy compatibility aliases for Stage 07B transition */
+  --bg: var(--bg-canvas);
+  --panel: var(--bg-surface);
+  --panel-raised: var(--bg-elevated);
+  --border: var(--border-subtle);
+  --text: var(--text-primary);
+  --text-dim: var(--text-secondary);
+  --text-faint: var(--text-muted);
+  --accent: var(--brand-primary);
+  --risk-ok: var(--risk-low);
+  --risk-ok-bg: var(--risk-low-bg);
+  --risk-high-bg-compat: var(--risk-high-bg);
+  --sans: var(--font-sans);
+  --mono: var(--font-mono);
+}

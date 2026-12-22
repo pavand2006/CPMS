@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+import mimetypes
 import os
 import secrets
 import sys
@@ -33,6 +34,7 @@ import pandas as pd
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -203,6 +205,14 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(orgs_router)
 
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+STATIC_DIR = DASHBOARD_DIR / "static"
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
 _NO_STORE_PREFIXES = ("/machines", "/fleet", "/history", "/models", "/orgs", "/audit-events")
 
 
@@ -234,7 +244,9 @@ async def security_headers_middleware(request: Request, call_next):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
     path = request.url.path
-    if not path.startswith(("/docs", "/redoc", "/openapi.json")):
+    if path.startswith("/static/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=300")
+    elif not path.startswith(("/docs", "/redoc", "/openapi.json")):
         response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
     if path.startswith(_NO_STORE_PREFIXES):
         response.headers.setdefault("Cache-Control", "no-store")

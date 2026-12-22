@@ -176,9 +176,9 @@
 
 | Stage | Scope | Expected Files | Verification & Rollback |
 | :--- | :--- | :--- | :--- |
-| **07B** | App shell, static mount, design tokens, router, API client, org-switch guard | `src/serving/main.py` (StaticFiles mount + CSP `script-src 'self'`), `dashboard/static/css/*`, `dashboard/static/js/{api,store,router}.js`, `dashboard/index.html` | Pytest + CSP/no-store checks; rollback via `git revert` |
-| **07C** | Fleet Overview (`#overview`) KPI cards, alert summary, recent activity, empty state | `dashboard/static/js/views/overview.js` | Pytest + empty/populated fleet checks |
-| **07D** | Machine Inventory, Machine Details, Register/Edit modal, Archive/Restore dialogs | `dashboard/static/js/views/{machines,machine_detail}.js`, `components/modal.js` | Pytest + RBAC/archive/restore manual checks |
+| **07B** | App shell, static mount, design tokens, router, API client, org-switch guard, `legacy_compat.js` adapter | `src/serving/main.py` (`/static` mount), `dashboard/static/css/*`, `dashboard/static/assets/*`, `dashboard/static/js/*`, `dashboard/index.html` | **Completed** (`84` Pytest, `23/23` manual acceptance; rollback via `git revert`) |
+| **07C** | Dedicated Fleet Overview (`#overview`), KPI cards, fleet risk distribution chart, recent predictions, data freshness, local SVG nav icons, button contrast polish | `dashboard/static/js/views/overview.js` | Pytest + empty/populated fleet checks |
+| **07D** | Dedicated Machine Inventory (replacing secondary sidebar), Machine Detail pages, Register/Edit dialogs, remove `POST /machines` dev labels | `dashboard/static/js/views/{machines,machine_detail}.js`, `components/modal.js` | Pytest + RBAC/archive/restore manual checks |
 | **07E** | Predictions Workspace, Prediction History, ML Analytics & SVG SHAP charts | `dashboard/static/js/views/{predictions,history,analytics}.js` | Pytest + AI4I/C-MAPSS inference & RUL/SHAP checks |
 | **07F** | Organization Admin, Audit Events, Account Settings, Login/Register token alignment | `dashboard/static/js/views/{org_admin,account}.js`, `dashboard/{login,register}.html` | Pytest + ADMIN/VIEWER/org-switch checks |
 | **07G** | Responsive drawer (<1024px), keyboard navigation, ARIA live regions, reduced-motion | `dashboard/static/css/*`, view ARIA attributes | Keyboard-only & mobile viewport inspection |

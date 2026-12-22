@@ -467,8 +467,9 @@ def test_threshold_separation_and_dashboard_xss_safety(auth_client):
     assert r_ok["model_version"] == info["ai4i"]["model_version"]
 
     dash_html = (Path(__file__).resolve().parents[1] / "dashboard" / "index.html").read_text(encoding="utf-8")
+    utils_js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "js" / "utils.js").read_text(encoding="utf-8")
     assert "onclick=" not in dash_html
-    assert "escapeHtml(" in dash_html
+    assert "escapeHtml(" in utils_js
 
 
 def test_dashboard_empty_fleet_and_not_evaluated_machine_contract(auth_client):
@@ -502,10 +503,12 @@ def test_dashboard_empty_fleet_and_not_evaluated_machine_contract(auth_client):
     assert "no-store" in dash_resp.headers.get("cache-control", "")
 
     dash_html = dash_resp.text
-    assert "Welcome to CPMS" in dash_html
-    assert "Your organization has no registered machines yet." in dash_html
-    assert "Not Evaluated" in dash_html
-    assert "Access Denied (HTTP 403)" in dash_html
-    assert "Server Error (HTTP " in dash_html
-    assert "No machine records found in backend" not in dash_html
-    assert "No Stored Machine Predictions Yet" not in dash_html
+    assert "/static/js/app.js" in dash_html
+    compat_js = (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "js" / "views" / "legacy_compat.js").read_text(encoding="utf-8")
+    assert "Welcome to CPMS" in compat_js
+    assert "Your organization has no registered machines yet." in compat_js
+    assert "Not Evaluated" in compat_js
+    assert "Access Denied (HTTP 403)" in (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "Server Error (HTTP " in (Path(__file__).resolve().parents[1] / "dashboard" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "No machine records found in backend" not in compat_js
+    assert "No Stored Machine Predictions Yet" not in compat_js
