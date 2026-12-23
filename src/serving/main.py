@@ -21,6 +21,16 @@ import mimetypes
 import os
 import secrets
 import sys
+import threading
+
+for _env_key, _env_val in (
+    ("OMP_NUM_THREADS", "1"),
+    ("OPENBLAS_NUM_THREADS", "1"),
+    ("MKL_NUM_THREADS", "1"),
+    ("NUMEXPR_NUM_THREADS", "1"),
+    ("LOKY_MAX_CPU_COUNT", "1"),
+):
+    os.environ.setdefault(_env_key, _env_val)
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timezone
 from pathlib import Path
@@ -103,35 +113,96 @@ if not DASHBOARD_PATH.exists():
     DASHBOARD_PATH = Path(__file__).resolve().parents[3] / "pdm-dashboard.html"
 
 _state: dict = {}
+_cmapss_lock = threading.Lock()
+_ai4i_lock = threading.Lock()
+
+
+def _default_explanation_method() -> str:
+    try:
+        import shap  # noqa: F401
+        return "shap_tree_explainer"
+    except ImportError:
+        return "fallback_feature_importance"
+
+
+def _ensure_cmapss_models() -> None:
+    if "clf" in _state and "rul_model" in _state and "iso" in _state and "iso_scaler" in _state:
+        return
+    with _cmapss_lock:
+        if "clf" in _state and "rul_model" in _state and "iso" in _state and "iso_scaler" in _state:
+            return
+        model_dir = _state.get("cmapss_model_dir") or _active_model_dir()
+        _state["clf"] = joblib.load(model_dir / "failure_classifier.joblib")
+        _state["rul_model"] = joblib.load(model_dir / "rul_regressor.joblib")
+        _state["iso"] = joblib.load(model_dir / "anomaly_detector.joblib")
+        _state["iso_scaler"] = joblib.load(model_dir / "anomaly_scaler.joblib")
+        _state["clf_name"] = type(_state["clf"]).__name__
+
+
+def _ensure_cmapss_explainer():
+    _ensure_cmapss_models()
+    if "explainer" in _state:
+        return _state["explainer"]
+    with _cmapss_lock:
+        if "explainer" not in _state:
+            exp = build_explainer(model=_state["clf"])
+            _state["explainer"] = exp
+            _state["cmapss_explanation_method"] = explainer_method(exp)
+        return _state["explainer"]
+
+
+def _ensure_ai4i_models() -> None:
+    if "ai4i_clf" in _state and "ai4i_iso" in _state and "ai4i_iso_scaler" in _state:
+        return
+    with _ai4i_lock:
+        if "ai4i_clf" in _state and "ai4i_iso" in _state and "ai4i_iso_scaler" in _state:
+            return
+        model_dir_ai4i = _state.get("ai4i_model_dir") or _active_model_dir_ai4i()
+        _state["ai4i_clf"] = joblib.load(model_dir_ai4i / "failure_classifier.joblib")
+        _state["ai4i_iso"] = joblib.load(model_dir_ai4i / "anomaly_detector.joblib")
+        _state["ai4i_iso_scaler"] = joblib.load(model_dir_ai4i / "anomaly_scaler.joblib")
+        _state["ai4i_clf_name"] = type(_state["ai4i_clf"]).__name__
+
+
+def _ensure_ai4i_explainer():
+    _ensure_ai4i_models()
+    if "ai4i_explainer" in _state:
+        return _state["ai4i_explainer"]
+    with _ai4i_lock:
+        if "ai4i_explainer" not in _state:
+            exp = build_explainer(model=_state["ai4i_clf"])
+            _state["ai4i_explainer"] = exp
+            _state["ai4i_explanation_method"] = explainer_method(exp)
+        return _state["ai4i_explainer"]
 
 
 # ---------------------------------------------------------------------------
 # Model loading & lifespan
 # ---------------------------------------------------------------------------
 def load_models_into_state() -> None:
-    """Reset and load C-MAPSS and AI4I artifacts, thresholds, and metadata."""
+    """Reset and load lightweight C-MAPSS and AI4I metadata; lazy-load heavy binaries on demand."""
     _state.clear()
     model_dir = _active_model_dir()
     model_dir_ai4i = _active_model_dir_ai4i()
 
     try:
         integrity = verify_bundle_integrity(model_dir, require_freeze_manifest=False)
+        for req in ("failure_classifier.joblib", "rul_regressor.joblib", "anomaly_detector.joblib", "anomaly_scaler.joblib"):
+            if not (model_dir / req).is_file():
+                raise FileNotFoundError(f"Missing required artifact: {model_dir / req}")
         thr_cfg = load_threshold_config(model_dir)
-        _state["clf"] = joblib.load(model_dir / "failure_classifier.joblib")
+        cm_meta = load_public_bundle_metadata(model_dir)
+        _state["cmapss_model_dir"] = model_dir
         _state["clf_features"] = joblib.load(model_dir / "failure_classifier_features.joblib")
-        _state["rul_model"] = joblib.load(model_dir / "rul_regressor.joblib")
         _state["rul_features"] = joblib.load(model_dir / "rul_regressor_features.joblib")
-        _state["iso"] = joblib.load(model_dir / "anomaly_detector.joblib")
-        _state["iso_scaler"] = joblib.load(model_dir / "anomaly_scaler.joblib")
         _state["iso_features"] = joblib.load(model_dir / "anomaly_features.joblib")
-        _state["explainer"] = build_explainer(model_dir / "failure_classifier.joblib")
-        _state["clf_name"] = type(_state["clf"]).__name__
+        _state["clf_name"] = (cm_meta.get("training_metadata") or {}).get("selected_classifier", "XGBClassifier")
         _state["cmapss_threshold"] = thr_cfg["selected_threshold"]
         _state["cmapss_threshold_source"] = thr_cfg["source"]
         _state["cmapss_integrity"] = integrity
         _state["cmapss_version"] = integrity["model_version"]
-        _state["cmapss_explanation_method"] = explainer_method(_state["explainer"])
-        _state["cmapss_metadata"] = load_public_bundle_metadata(model_dir)
+        _state["cmapss_explanation_method"] = _default_explanation_method()
+        _state["cmapss_metadata"] = cm_meta
         _state["ready"] = True
     except FileNotFoundError as exc:
         logger.warning("C-MAPSS models/config incomplete in %s: %s", model_dir, exc)
@@ -143,22 +214,23 @@ def load_models_into_state() -> None:
 
     try:
         ai_integrity = verify_bundle_integrity(model_dir_ai4i, require_freeze_manifest=False)
+        for req in ("failure_classifier.joblib", "anomaly_detector.joblib", "anomaly_scaler.joblib"):
+            if not (model_dir_ai4i / req).is_file():
+                raise FileNotFoundError(f"Missing required artifact: {model_dir_ai4i / req}")
         ai_thr_cfg = load_threshold_config(model_dir_ai4i)
-        _state["ai4i_clf"] = joblib.load(model_dir_ai4i / "failure_classifier.joblib")
+        ai_meta = load_public_bundle_metadata(model_dir_ai4i)
+        _state["ai4i_model_dir"] = model_dir_ai4i
         _state["ai4i_clf_features"] = joblib.load(
             model_dir_ai4i / "failure_classifier_features.joblib"
         )
-        _state["ai4i_iso"] = joblib.load(model_dir_ai4i / "anomaly_detector.joblib")
-        _state["ai4i_iso_scaler"] = joblib.load(model_dir_ai4i / "anomaly_scaler.joblib")
         _state["ai4i_iso_features"] = joblib.load(model_dir_ai4i / "anomaly_features.joblib")
-        _state["ai4i_explainer"] = build_explainer(model_dir_ai4i / "failure_classifier.joblib")
-        _state["ai4i_clf_name"] = type(_state["ai4i_clf"]).__name__
+        _state["ai4i_clf_name"] = (ai_meta.get("training_metadata") or {}).get("selected_classifier", "LGBMClassifier")
         _state["ai4i_threshold"] = ai_thr_cfg["selected_threshold"]
         _state["ai4i_threshold_source"] = ai_thr_cfg["source"]
         _state["ai4i_integrity"] = ai_integrity
         _state["ai4i_version"] = ai_integrity["model_version"]
-        _state["ai4i_explanation_method"] = explainer_method(_state["ai4i_explainer"])
-        _state["ai4i_metadata"] = load_public_bundle_metadata(model_dir_ai4i)
+        _state["ai4i_explanation_method"] = _default_explanation_method()
+        _state["ai4i_metadata"] = ai_meta
         _state["ai4i_ready"] = True
     except FileNotFoundError as exc:
         logger.warning("AI4I models/config incomplete in %s: %s", model_dir_ai4i, exc)
@@ -827,6 +899,7 @@ def run_ai4i_inference_and_persist(
         "type_M": 1 if reading.type == "M" else 0,
     }
 
+    _ensure_ai4i_models()
     clf_features = _state["ai4i_clf_features"]
     X = pd.DataFrame([{f: row.get(f, 0.0) for f in clf_features}])
     prob = float(_state["ai4i_clf"].predict_proba(X)[0, 1])
@@ -840,7 +913,7 @@ def run_ai4i_inference_and_persist(
     anomaly_score = float(_state["ai4i_iso"].decision_function(X_iso_scaled)[0])
     is_anomaly = bool(_state["ai4i_iso"].predict(X_iso_scaled)[0] == -1)
 
-    factors = top_contributing_factors(_state["ai4i_explainer"], X, top_n=4)
+    factors = top_contributing_factors(_ensure_ai4i_explainer(), X, top_n=4)
     action = _recommended_action(status, is_anomaly)
     if is_sample:
         action = f"[Sample Fleet] {action}"
@@ -964,9 +1037,9 @@ def models_info(_ctx: AuthContext = Depends(require_auth)):
             "threshold_source": _state.get("cmapss_threshold_source"),
             "feature_count": len(_state.get("clf_features") or []),
             "feature_names": list(_state.get("clf_features") or []),
-            "rul_regressor": type(_state["rul_model"]).__name__,
+            "rul_regressor": type(_state["rul_model"]).__name__ if "rul_model" in _state else "XGBRegressor",
             "rul_provenance": "trained_xgb_regressor (target capped at 130 cycles)",
-            "anomaly_detector": type(_state["iso"]).__name__,
+            "anomaly_detector": type(_state["iso"]).__name__ if "iso" in _state else "IsolationForest",
             "explanation_method": _state.get("cmapss_explanation_method"),
             "artifact_integrity": _state.get("cmapss_integrity"),
             "classifier_leaderboard": leaderboard,
@@ -986,7 +1059,9 @@ def models_info(_ctx: AuthContext = Depends(require_auth)):
             "rul_regressor": None,
             "rul_provenance": "unvalidated_linear_heuristic (no trained AI4I RUL model)",
             "anomaly_detector": (
-                type(_state["ai4i_iso"]).__name__ if _state.get("ai4i_ready") else None
+                (type(_state["ai4i_iso"]).__name__ if "ai4i_iso" in _state else "IsolationForest")
+                if _state.get("ai4i_ready")
+                else None
             ),
             "explanation_method": _state.get("ai4i_explanation_method"),
             "artifact_integrity": _state.get("ai4i_integrity"),
@@ -1029,6 +1104,7 @@ def run_cmapss_inference_and_persist(
     if missing:
         raise HTTPException(422, f"Missing {len(missing)} required features, e.g. {missing[:5]}")
 
+    _ensure_cmapss_models()
     X = pd.DataFrame([{f: reading.features[f] for f in clf_features}])
     prob = float(_state["clf"].predict_proba(X)[0, 1])
     thr = float(_state.get("cmapss_threshold", 0.5))
@@ -1043,7 +1119,7 @@ def run_cmapss_inference_and_persist(
     anomaly_score = float(_state["iso"].decision_function(X_iso_scaled)[0])
     is_anomaly = bool(_state["iso"].predict(X_iso_scaled)[0] == -1)
 
-    factors = top_contributing_factors(_state["explainer"], X, top_n=4)
+    factors = top_contributing_factors(_ensure_cmapss_explainer(), X, top_n=4)
     action = _recommended_action(status, is_anomaly)
     model_name = _state.get("clf_name")
     model_version = _state.get("cmapss_version")

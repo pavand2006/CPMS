@@ -52,10 +52,11 @@ def explainer_method(explainer) -> str:
     return "shap_tree_explainer"
 
 
-def build_explainer(model_path: Optional[Path] = None):
-    if model_path is None:
-        model_path = resolve_model_dir("models", "MODEL_DIR") / "failure_classifier.joblib"
-    model = joblib.load(model_path)
+def build_explainer(model_path: Optional[Path] = None, *, model=None):
+    if model is None:
+        if model_path is None:
+            model_path = resolve_model_dir("models", "MODEL_DIR") / "failure_classifier.joblib"
+        model = joblib.load(model_path)
     if _HAS_SHAP:
         return shap.TreeExplainer(model)
     return FallbackTreeExplainer(model)

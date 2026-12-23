@@ -28,6 +28,11 @@ CMAPSS_ALLOWLIST = COMMON_ALLOWLIST + [
 
 AI4I_ALLOWLIST = COMMON_ALLOWLIST
 
+PINNED_MANIFEST_SHA256 = {
+    "C-MAPSS": "9d502eb4f5352402ba4a2ba189cb0a778bf35379f280758f41def7bbaa9c857c",
+    "AI4I": "a081d2f8e3fcdec41c73e76e2747acf0c7bf11233182e462dcf6d87899c6e28b",
+}
+
 
 def verify_bundle(bundle_dir: Path, allowlist: list[str], label: str) -> None:
     if not bundle_dir.is_dir():
@@ -38,7 +43,11 @@ def verify_bundle(bundle_dir: Path, allowlist: list[str], label: str) -> None:
         raise FileNotFoundError(f"{label}: missing required allowlisted artifact(s): {missing}")
 
     manifest_path = bundle_dir / "freeze_manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_bytes = manifest_path.read_bytes()
+    pinned_hash = PINNED_MANIFEST_SHA256.get(label)
+    if pinned_hash and hashlib.sha256(manifest_bytes).hexdigest() != pinned_hash:
+        raise ValueError(f"{label}: freeze_manifest.json SHA-256 does not match pinned Stage 05B reference")
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
     frozen = manifest.get("frozen_artifacts")
     if not isinstance(frozen, dict) or not frozen:
         raise ValueError(f"{label}: freeze_manifest.json missing 'frozen_artifacts'")

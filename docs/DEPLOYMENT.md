@@ -1,36 +1,39 @@
-# CPMS Portfolio Deployment Guide
+# CPMS Render Free + Neon Free Deployment Guide
 
-## 1. Trusted Model Packaging & Artifact Delivery
-- **Validated Bundles**: Only the Stage 05B serving bundles (`runtime_artifacts/models/` at `6.7 MB` and `runtime_artifacts/models_ai4i/` at `37 MB`, total `~43.7 MB`) are packaged. Original `models/`, `models_ai4i/`, and `data/` are excluded via `.dockerignore`.
-- **Fail-Closed Verification**: `scripts/verify_serving_bundle.py` checks an explicit allowlist of inference and analytics files and verifies SHA-256 checksums against `freeze_manifest.json` during Docker build and container startup. (Note: checksums verify integrity against the trusted Stage 05B freeze manifest; they do not by themselves establish external provenance.)
-- **Artifact Delivery Options**:
-  1. **Local Build Context (Recommended for Portfolio)**: Build the Docker image from a verified workspace where `runtime_artifacts/models/` and `runtime_artifacts/models_ai4i/` are present.
-  2. **Private Object Storage**: Fetch the verified Stage 05B tarballs into `runtime_artifacts/` before `docker build` (or at container init) and run `python scripts/verify_serving_bundle.py` before starting Uvicorn.
+## 1. Memory Optimization & Free-Tier Considerations
+- **Startup Lazy-Loading**: `src/serving/main.py` loads only bundle metadata, thresholds, and feature schemas at startup, lazy-loading heavy `.joblib` model binaries and SHAP `TreeExplainer` instances per family on first inference request (protected by `threading.Lock()`), and reuses the loaded classifier inside `build_explainer(model=...)` to avoid duplicate classifier allocations.
+- **Thread & Dependency Caps**: `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1`, `LOKY_MAX_CPU_COUNT=1`, single Uvicorn worker (`--workers 1`), and runtime-only `requirements-runtime.txt` (excludes `optuna`, `boto3`, `pytest`, `moto`, `httpx`).
+- **Measured macOS arm64 RSS**:
+  - Startup: `1.39s`, `313.0 MB` RSS (down from `441.9 MB` eager startup).
+  - After AI4I + SHAP inference: `421.1 MB` RSS.
+  - After C-MAPSS + SHAP inference: `444.2 MB` RSS.
+  - **Caveat**: macOS RSS cannot be directly extrapolated to Linux glibc containers; `444.2 MB` when both model families are loaded leaves narrow headroom under Render Free's `512 MB` RAM limit.
 
-## 2. Container & Resource Sizing
-- **Base Image**: `python:3.11-slim` + `libgomp1`, non-root user `cpms` (UID `10001`).
-- **Estimated Container Size**: `~900 MB – 1.2 GB` (estimate; includes Python 3.11, NumPy/Pandas/Scikit-learn/XGBoost/LightGBM/SHAP/psycopg2-binary, and `~43.7 MB` of Stage 05B models).
-- **Measured Local Footprint**: Startup `1.69s`, peak RSS `441.9 MB` (measured locally on macOS arm64 with both model families loaded).
-- **Recommended Hosting Spec**: Single instance with **1 vCPU, >= 1 GB RAM** (512 MB RAM is insufficient for peak startup/SHAP memory), plus persistent **PostgreSQL** (`>= 256 MB` / `1 GB` disk).
+## 2. Trusted Artifact Delivery (Private GitHub Release)
+Because `runtime_artifacts/` is excluded from Git, package the verified Stage 05B bundles locally and upload as a Private GitHub Release asset:
+1. Verify locally:
+   ```bash
+   python scripts/verify_serving_bundle.py
+   ```
+2. Package only `models` and `models_ai4i` from `runtime_artifacts/`:
+   ```bash
+   tar -C runtime_artifacts -czf cpms-stage05b-models.tar.gz models models_ai4i
+   ```
+3. Upload `cpms-stage05b-models.tar.gz` to a **Private GitHub Release** on `pavand2006/cloud-predictive-maintenance-system`.
+4. Create a fine-grained GitHub PAT with **read-only Contents** access scoped exclusively to `cloud-predictive-maintenance-system`.
+5. Set `CPMS_MODELS_URL` (GitHub API asset URL) and `CPMS_MODELS_TOKEN` (PAT) in **Render Environment Variables** (never in `Dockerfile`, build args, or Git).
+6. At container startup, `scripts/start_prod.py` downloads the tarball into `/app/`, rejects any path outside `models/` or `models_ai4i/`, and runs `scripts/verify_serving_bundle.py` (verifying both `freeze_manifest.json` files against Git-pinned Stage 05B SHA-256 hashes and every artifact against the manifest).
 
-## 3. Required Environment Variables
-| Variable | Production Value / Example | Purpose |
-|---|---|---|
-| `ENVIRONMENT` | `production` | Enables strict cookie, DB, and Swagger-disable guards |
-| `DATABASE_URL` | `postgresql+psycopg2://user:pass@host:5432/cpms` | Persistent PostgreSQL (`postgres://` auto-normalized) |
-| `ALLOWED_ORIGINS` | `https://your-cpms-domain.example` | Comma-separated trusted origins for CSRF/CORS |
-| `CPMS_COOKIE_SECURE` | `true` | Enforces `Secure` flag on session cookies under HTTPS |
-| `CPMS_ALLOW_PUBLIC_REGISTRATION` | `false` (after creating demo admin) | Restricts public registration for portfolio hosting |
-| `MODEL_DIR` | `/app/models` | C-MAPSS Stage 05B bundle path |
-| `MODEL_DIR_AI4I` | `/app/models_ai4i` | AI4I Stage 05B bundle path |
-| `PORT` | `8000` (or platform-injected `$PORT`) | Listening port (`0.0.0.0:$PORT`) |
-
-## 4. Build, Migration & Startup Commands
-- **Build**: `docker build -t cpms-app:stage05b .`
-- **Startup**: `CMD ["python", "scripts/start_prod.py"]` validates `DATABASE_URL` (rejecting missing or SQLite URLs in production), runs `scripts/verify_serving_bundle.py`, executes `alembic upgrade head`, and launches `uvicorn src.serving.main:app --host 0.0.0.0 --port $PORT --proxy-headers`.
-- **Health Check**: `GET /health` (`HTTP 200`, safe public readiness response).
-
-## 5. Known Limitations & Portfolio Security
-- Email ownership verification is unavailable; public invitation acceptance remains disabled (`HTTP 503`).
-- In-memory rate limiting is single-instance only (sufficient for a single-container portfolio deployment, not multi-replica horizontal scaling).
-- `#monitoring` uses client-side simulated AI4I telemetry; ML risk scores are uncalibrated and AI4I RUL is an unvalidated heuristic. CPMS is a decision-support portfolio application, not safety-certified industrial software.
+## 3. Render Web Service Settings (`render.yaml`)
+- **Runtime**: `Docker`, **Plan**: `Free` (`512 MB` RAM, Singapore region matching Neon), **Instances**: `1`.
+- **Health Check Path**: `/health`
+- **Required Environment Variables**:
+  - `ENVIRONMENT=production`
+  - `DATABASE_URL=<Neon direct PostgreSQL URL>` (`sslmode=require` auto-appended if omitted)
+  - `ALLOWED_ORIGINS=https://<your-service>.onrender.com`
+  - `CPMS_COOKIE_SECURE=true`
+  - `CPMS_ALLOW_PUBLIC_REGISTRATION=true` initially to create the first admin account, then set to `false` for restricted portfolio hosting
+  - `CPMS_MODELS_URL=<GitHub Release asset API URL>`
+  - `CPMS_MODELS_TOKEN=<Read-only fine-grained GitHub PAT>`
+  - `MODEL_DIR=/app/models`, `MODEL_DIR_AI4I=/app/models_ai4i`
+  - `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1`, `LOKY_MAX_CPU_COUNT=1`

@@ -47,10 +47,10 @@ def test_verify_serving_bundle_script_passes_and_fails_closed(tmp_path):
 def test_resolve_database_url_normalizes_postgres_and_rejects_sqlite_in_prod(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("DATABASE_URL", "postgres://u:p@db:5432/cpms")
-    assert _resolve_database_url() == "postgresql+psycopg2://u:p@db:5432/cpms"
+    assert _resolve_database_url() == "postgresql+psycopg2://u:p@db:5432/cpms?sslmode=require"
 
-    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db:5432/cpms")
-    assert _resolve_database_url() == "postgresql+psycopg2://u:p@db:5432/cpms"
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db.neon.tech:5432/cpms?sslmode=require")
+    assert _resolve_database_url() == "postgresql+psycopg2://u:p@db.neon.tech:5432/cpms?sslmode=require"
 
     monkeypatch.setenv("DATABASE_URL", "sqlite:///./pdm_local.db")
     try:
@@ -127,11 +127,14 @@ def test_restricted_public_registration_toggle(monkeypatch):
 
 def test_dockerfile_and_dockerignore_package_only_trusted_bundles():
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert "COPY runtime_artifacts/models/ /app/models/" in dockerfile
-    assert "COPY runtime_artifacts/models_ai4i/ /app/models_ai4i/" in dockerfile
-    assert "verify_serving_bundle.py" in dockerfile
+    assert "requirements-runtime.txt" in dockerfile
+    assert "OMP_NUM_THREADS=1" in dockerfile
     assert "USER cpms" in dockerfile
     assert "start_prod.py" in dockerfile
+
+    render_yaml = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert "plan: free" in render_yaml
+    assert "healthCheckPath: /health" in render_yaml
 
     dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
     for pattern in ["*.db", "data/", "models/", "models_ai4i/", "runtime_artifacts/backups/"]:

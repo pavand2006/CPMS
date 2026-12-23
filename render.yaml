@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: cpms-web
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    numInstances: 1
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: CPMS_COOKIE_SECURE
+        value: "true"
+      - key: CPMS_ALLOW_PUBLIC_REGISTRATION
+        value: "false"
+      - key: MODEL_DIR
+        value: /app/models
+      - key: MODEL_DIR_AI4I
+        value: /app/models_ai4i
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
+      - key: NUMEXPR_NUM_THREADS
+        value: "1"
+      - key: LOKY_MAX_CPU_COUNT
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: CPMS_MODELS_URL
+        sync: false
+      - key: CPMS_MODELS_TOKEN
+        sync: false

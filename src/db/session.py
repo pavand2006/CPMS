@@ -29,6 +29,10 @@ def _resolve_database_url() -> str:
         raw = "postgresql+psycopg2://" + raw[len("postgresql://"):]
     if env_mode == "production" and raw.startswith("sqlite"):
         raise RuntimeError("SQLite DATABASE_URL is not permitted when ENVIRONMENT=production")
+    if raw.startswith("postgresql+psycopg2://") and "sslmode=" not in raw:
+        if env_mode == "production" or ".neon.tech" in raw:
+            sep = "&" if "?" in raw else "?"
+            raw = f"{raw}{sep}sslmode=require"
     return raw
 
 
