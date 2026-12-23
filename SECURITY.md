@@ -9,14 +9,31 @@
 
 ## Known Deployment Limitations (Not Production-Ready)
 
-1. **PostgreSQL Concurrency Verification**: Row-level locking (`SELECT ... FOR UPDATE`) and live PostgreSQL integration remain pending.
-2. **Distributed Rate Limiting**: In-memory sliding-window limiters are suitable for local/single-worker evaluation only; multi-instance production deployments require Redis or edge/WAF throttling.
+1. **PostgreSQL Concurrency Verification**: Live deployment runs on Neon Free PostgreSQL, but high-concurrency row-level locking (`SELECT ... FOR UPDATE`) under multi-worker load remains unverified.
+2. **Distributed Rate Limiting**: In-memory sliding-window limiters are suitable for single-worker portfolio evaluation only; multi-instance production deployments require Redis or edge/WAF throttling.
 3. **Email Ownership Verification**: Public `POST /orgs/invitations/accept` remains fail-closed (`HTTP 503`) until verified email delivery and ownership checks are implemented.
-4. **Model Artifact Packaging**: `Dockerfile` still copies original unverified `models/` and `models_ai4i/` rather than verified Stage 05B artifacts.
-5. **Dependency Vulnerability Scanning**: Automated CVE vulnerability scanning is pending (`pip check` verifies dependency resolution only).
-6. **Concurrent Session Revocation & Org Switching**: Further concurrent verification of session revocation and organization switching under simultaneous mutations is pending.
-7. **Request-Body Size Limits**: Edge/reverse-proxy request-body size limits remain pending verification.
-8. **Production Infrastructure & Audit Retention**: Production HTTPS, secrets management, `security_audit_events` retention/SIEM forwarding, and repository licensing/public-release review remain pending.
+4. **Concurrent Session Revocation & Org Switching**: Further concurrent verification of session revocation and organization switching under simultaneous mutations is pending.
+5. **Request-Body Size Limits**: Edge/reverse-proxy request-body size limits remain pending verification.
+6. **Production Infrastructure & Audit Retention**: Enterprise-grade secrets rotation, `security_audit_events` retention/SIEM forwarding, and repository licensing/public-release review remain pending.
+
+## Dependency Vulnerability Assessment (`CVE-2026-92786`)
+
+- **Affected Dependency & Severity**: `lightgbm==4.7.0` (used for the AI4I 2020 `LGBMClassifier` bundle `stage05b-13dbc080`) is affected by **CVE-2026-92786** (**CWE-787**, Out-of-Bounds Write in `src/io/tree.cpp` / `leaf_depth_` in `include/LightGBM/tree.h`), scored **8.5 High** (`CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N`). No patched PyPI release (`> 4.7.0`) is currently available (`pip-audit` lists no fixed version).
+- **Exploit Prerequisites**: Exploitation requires loading a specially crafted, untrusted LightGBM text-format model file containing invalid child/split node references and executing SHAP feature contribution calculations (`pred_contrib=True`). It is **not** triggered by numeric or categorical sensor inputs passed to a trusted model during inference.
+- **Confirmed Mitigations & Restricted Loading Controls**:
+  - **Fail-Closed Bundle & Checksum Verification**: `scripts/start_prod.py` and `scripts/verify_serving_bundle.py` enforce an exact file allowlist, validate `freeze_manifest.json` against hardcoded SHA-256 digests (`PINNED_MANIFEST_SHA256`), and verify every `frozen_artifacts` SHA-256 checksum before Uvicorn starts; `src/serving/main.py` (`load_models_into_state`) also calls `verify_bundle_integrity()`.
+  - **Safe Archive Extraction**: `scripts/start_prod.py` rejects symlinks, hardlinks, non-file/dir entries, absolute paths, `..` traversal, and any archive root outside `models/` and `models_ai4i/`.
+  - **No User-Supplied Models**: CPMS has no endpoint or UI accepting user-uploaded `.txt` or `.joblib` model files; prediction endpoints accept only validated numeric/categorical sensor telemetry from authenticated users.
+- **Residual Risks & Assumptions**:
+  - Assumes the private GitHub Release asset (`CPMS_MODELS_URL`), `CPMS_MODELS_TOKEN`, Render container environment, and original local Stage 05B training environment are uncompromised.
+  - Residual risk is assessed as **Low** for the private portfolio deployment (an attacker able to tamper with the container filesystem and pinned manifest hashes could already achieve code execution via `joblib.load()`).
+- **Risk Acceptance & Upgrade Requirement**:
+  - **Temporary Risk Acceptance**: `lightgbm==4.7.0` is retained under temporary risk acceptance strictly for the private portfolio/demo deployment (`https://cpms-jy83.onrender.com`, public registration disabled).
+  - **Upgrade Requirement**: Upgrade `lightgbm` to the first official compatible PyPI release `> 4.7.0` as soon as it is published, and re-run `pip-audit` and the full test suite.
+- **Authoritative References**:
+  - NVD: `https://nvd.nist.gov/vuln/detail/CVE-2026-92786`
+  - Red Hat CVE Database: `https://access.redhat.com/security/cve/CVE-2026-92786`
+  - PyPI / deps.dev package metadata for `lightgbm` (`4.7.0` latest)
 
 ## Safe Handling of Model Artifacts & Sensitive Data
 
