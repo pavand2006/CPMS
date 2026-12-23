@@ -136,6 +136,9 @@ def test_dockerfile_and_dockerignore_package_only_trusted_bundles():
     assert "plan: free" in render_yaml
     assert "healthCheckPath: /health" in render_yaml
 
+    start_prod = (ROOT / "scripts/start_prod.py").read_text(encoding="utf-8")
+    assert "member.issym()" in start_prod and "member.islnk()" in start_prod
+
     dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
     for pattern in ["*.db", "data/", "models/", "models_ai4i/", "runtime_artifacts/backups/"]:
         assert pattern in dockerignore

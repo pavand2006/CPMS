@@ -37,6 +37,8 @@ def _ensure_models_downloaded(root: Path) -> None:
         cm_dir.parent.mkdir(parents=True, exist_ok=True)
         with tarfile.open(tmp_path, "r:gz") as tf:
             for member in tf.getmembers():
+                if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+                    raise ValueError(f"Unsafe archive member type rejected: {member.name}")
                 norm = Path(member.name)
                 if norm.is_absolute() or ".." in norm.parts:
                     raise ValueError(f"Unsafe archive entry rejected: {member.name}")
