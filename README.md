@@ -107,7 +107,35 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for Render Free + Neon PostgreSQL d
 
 ## Application Screenshots
 
-No static screenshot image files are currently committed in this repository. Authenticated views can be inspected on the live demo (`https://cpms-jy83.onrender.com/dashboard`) or locally at `http://127.0.0.1:8000/dashboard`.
+### 1. Fleet Overview
+Organization-scoped KPI cards, active fleet risk distribution donut chart, prediction coverage indicator, and equipment attention queue.
+
+![Fleet Overview](docs/screenshots/01-fleet-overview.png)
+
+### 2. Machine Inventory
+Searchable, filterable, and paginated equipment registry displaying dataset profiles, lifecycle status, health tiers, and row actions.
+
+![Machine Inventory](docs/screenshots/02-machine-inventory.png)
+
+### 3. Machine Details
+Individual asset metadata, latest prediction summary (including AI4I unvalidated RUL heuristic disclosure), and `LGBMClassifier` (`stage05b-13dbc080`) telemetry context.
+
+![Machine Details](docs/screenshots/03-machine-details.png)
+
+### 4. ML Prediction and SHAP Explainability
+Manual sensor inference workspace showing validated `AI4I 2020` and `NASA C-MAPSS` model readiness, predicted risk, anomaly score, and signed `SHAP TreeExplainer` feature attributions.
+
+![ML Prediction and SHAP Explainability](docs/screenshots/04-ml-prediction-shap.png)
+
+### 5. Prediction History
+Read-only, organization-scoped prediction audit log with machine/dataset/tier/date filters and stored record provenance.
+
+![Prediction History](docs/screenshots/05-prediction-history.png)
+
+### 6. ML Analytics
+Side-by-side Stage 05B model provenance, held-out test metrics, confusion matrices (`C-MAPSS` and `AI4I 2020`), and explicit methodology limitations.
+
+![ML Analytics](docs/screenshots/06-ml-analytics.png)
 
 ---
 
@@ -123,4 +151,4 @@ No static screenshot image files are currently committed in this repository. Aut
 
 - **NASA C-MAPSS FD001**: A. Saxena and K. Goebel, *Turbofan Engine Degradation Simulation Data Set*, NASA Ames Prognostics Data Repository.
 - **AI4I 2020 Predictive Maintenance Dataset**: S. Matzka, *Explainable Artificial Intelligence for Predictive Maintenance Applications*, UCI Machine Learning Repository (CC BY 4.0).
-- **Source Licensing Status**: A formal `LICENSE` file is pending repository owner confirmation of upstream starter-code licensing and copyright attribution.
+- **License**: CPMS application source code is licensed under the **Apache License, Version 2.0** (`Copyright 2026 Pavan D`; see [LICENSE](LICENSE)). Third-party Python packages and datasets remain subject to their respective upstream licenses.

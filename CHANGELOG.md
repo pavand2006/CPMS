@@ -19,4 +19,4 @@ All notable changes to the **Cloud Predictive Maintenance System (CPMS)** are do
 
 ### Known Advisories & Limitations
 - **Dependency Advisory**: `lightgbm==4.7.0` is affected by `CVE-2026-92786` (no PyPI fix version released yet); temporarily accepted for the private portfolio deployment with fail-closed SHA-256 bundle verification and no untrusted model uploads (see [SECURITY.md](SECURITY.md)).
-- **Deployment & Licensing**: Sized for Render Free (`512 MB` RAM, cold starts, single worker with in-memory rate limiting) and pending email ownership verification; formal `LICENSE` assignment remains pending upstream starter-code licensing review.
+- **Deployment & Licensing**: Sized for Render Free (`512 MB` RAM, cold starts, single worker with in-memory rate limiting) and pending email ownership verification; CPMS source code is licensed under the Apache License, Version 2.0 (`Copyright 2026 Pavan D`, see [LICENSE](LICENSE)).
