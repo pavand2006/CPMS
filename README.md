@@ -78,30 +78,45 @@ flowchart LR
 
 ---
 
-## Local Installation & Testing
+## Local Installation, Model Training & Testing
+
+> [!NOTE]
+> **Trained Model Artifacts & Raw Datasets Excluded:** Pre-trained Stage 05B `.joblib` model bundles are privately hosted for the live Render deployment and are **not** distributed in this public repository. Raw datasets are likewise excluded. To run ML inference or the complete test suite locally, you must first download the public datasets and train local model artifacts.
+
+### 1. Acquire Public Datasets
+Download the datasets from their official repositories and place them under `data/raw/`:
+- **NASA C-MAPSS FD001** (NASA Ames Prognostics Data Repository): `train_FD001.txt`, `test_FD001.txt`, `RUL_FD001.txt` -> `data/raw/CMAPSS/`
+- **AI4I 2020 Predictive Maintenance Dataset** (UCI Machine Learning Repository, CC BY 4.0): `ai4i2020.csv` -> `data/raw/ai4i2020.csv`
+
+### 2. Install Dependencies, Train Local Models & Run
 
 ```bash
 # 1. Create and activate Python 3.11 environment
-python3.11 -m venv ../.venv311
-../.venv311/bin/python -m pip install -r requirements.txt -c constraints.txt
+python3.11 -m venv .venv311
+.venv311/bin/python -m pip install -r requirements.txt -c constraints.txt
 
-# 2. Run Alembic migrations on a local SQLite database
-DATABASE_URL="sqlite:///./runtime_artifacts/pdm_dev.db" ../.venv311/bin/python -m alembic upgrade head
+# 2. Train leakage-safe Stage 05B model bundles locally (requires raw datasets above)
+.venv311/bin/python run_stage05b.py --output-base runtime_artifacts/candidates/stage05b
 
-# 3. Start the FastAPI server
+# 3. Run Alembic migrations on a local SQLite database
+DATABASE_URL="sqlite:///./runtime_artifacts/pdm_dev.db" .venv311/bin/python -m alembic upgrade head
+
+# 4. Start the FastAPI server pointing to your locally trained bundles
 DATABASE_URL="sqlite:///./runtime_artifacts/pdm_dev.db" \
-MODEL_DIR="runtime_artifacts/models" \
-MODEL_DIR_AI4I="runtime_artifacts/models_ai4i" \
-../.venv311/bin/uvicorn src.serving.main:app --host 127.0.0.1 --port 8000
+MODEL_DIR="runtime_artifacts/candidates/stage05b/models" \
+MODEL_DIR_AI4I="runtime_artifacts/candidates/stage05b/models_ai4i" \
+.venv311/bin/uvicorn src.serving.main:app --host 127.0.0.1 --port 8000
 
-# 4. Run the full automated test suite (isolated in-memory SQLite)
+# 5. Run the automated test suite (isolated in-memory SQLite; inference tests require trained MODEL_DIR/MODEL_DIR_AI4I)
 DATABASE_URL="sqlite:///:memory:" \
-MODEL_DIR="runtime_artifacts/models" \
-MODEL_DIR_AI4I="runtime_artifacts/models_ai4i" \
-../.venv311/bin/python -m pytest tests/ -v
+MODEL_DIR="runtime_artifacts/candidates/stage05b/models" \
+MODEL_DIR_AI4I="runtime_artifacts/candidates/stage05b/models_ai4i" \
+.venv311/bin/python -m pytest tests/ -v
 ```
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for Render Free + Neon PostgreSQL deployment configuration and trusted GitHub Release artifact delivery.
+*(Note: `scripts/start_prod.py` and `scripts/verify_serving_bundle.py` enforce pinned SHA-256 checksums for the privately hosted Stage 05B production bundles; for local development with newly trained bundles, launch `uvicorn` directly as shown above.)*
+
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the Render Free + Neon PostgreSQL deployment architecture.
 
 ---
 
