@@ -22,7 +22,7 @@ import os
 import secrets
 import sys
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -389,6 +389,8 @@ class PredictionHistoryItem(BaseModel):
 
     id: int
     machine_id: str
+    machine_name: Optional[str] = None
+    machine_is_archived: bool = False
     dataset: str
     failure_probability: float
     health_status: str
@@ -399,8 +401,22 @@ class PredictionHistoryItem(BaseModel):
     rul_unit: str
     recommended_action: str
     model_name: Optional[str]
+    classification_threshold: Optional[float] = None
+    predicted_failure: Optional[bool] = None
+    model_version: Optional[str] = None
+    explanation_method: Optional[str] = None
     shap_factors: Optional[list[dict]]
     predicted_at: str
+
+
+class PredictionDetailResponse(PredictionHistoryItem):
+    input_features: Optional[dict] = None
+
+
+class HistorySummary(BaseModel):
+    total_records: int
+    anomaly_flagged_records: int
+    distinct_machines: int
 
 
 class PredictionHistoryPage(BaseModel):
@@ -408,6 +424,7 @@ class PredictionHistoryPage(BaseModel):
     page: int
     page_size: int
     items: list[PredictionHistoryItem]
+    summary: Optional[HistorySummary] = None
 
 
 def _validate_machine_identifier(value: str) -> str:
@@ -589,11 +606,21 @@ def _recommended_action(status: str, is_anomaly: bool) -> str:
     return "Model-estimated risk is below the configured alert threshold. Continue scheduled inspections and routine maintenance."
 
 
-def _record_to_item(r) -> PredictionHistoryItem:
+def _record_to_item(
+    r,
+    *,
+    machine_name: Optional[str] = None,
+    machine_is_archived: bool = False,
+) -> PredictionHistoryItem:
     rul_method, rul_unit = _rul_metadata_for_dataset(r.dataset)
+    expl_method = None
+    if isinstance(r.shap_factors, list) and len(r.shap_factors) > 0 and isinstance(r.shap_factors[0], dict):
+        expl_method = r.shap_factors[0].get("method")
     return PredictionHistoryItem(
         id=r.id,
         machine_id=r.machine_id,
+        machine_name=machine_name,
+        machine_is_archived=machine_is_archived,
         dataset=r.dataset,
         failure_probability=r.failure_probability,
         health_status=r.health_status,
@@ -604,6 +631,10 @@ def _record_to_item(r) -> PredictionHistoryItem:
         rul_unit=rul_unit,
         recommended_action=r.recommended_action,
         model_name=r.model_name,
+        classification_threshold=r.classification_threshold,
+        predicted_failure=r.predicted_failure,
+        model_version=r.model_version,
+        explanation_method=expl_method,
         shap_factors=r.shap_factors,
         predicted_at=_format_utc_iso(r.predicted_at),
     )
@@ -754,6 +785,9 @@ def _persist_prediction(
         shap_factors=shap_factors,
         input_features=input_features,
         submitted_by_user_id=submitted_by_user_id,
+        classification_threshold=classification_threshold,
+        predicted_failure=predicted_failure,
+        model_version=model_version,
     )
     db.commit()
     db.refresh(record)
@@ -1260,25 +1294,41 @@ def get_fleet_attention(
 @app.get("/history", response_model=PredictionHistoryPage)
 def get_history(
     machine_id: Optional[str] = Query(None, description="Filter by machine ID"),
+    search: Optional[str] = Query(None, max_length=128, description="Search by machine ID or name"),
     dataset: Optional[str] = Query(None, description="Filter by dataset: cmapss or ai4i"),
     health_status: Optional[str] = Query(
         None, description="Filter by health status: HEALTHY, MODERATE RISK, HIGH RISK"
     ),
     is_anomaly: Optional[bool] = Query(None, description="Filter anomalies only"),
+    predicted_failure: Optional[bool] = Query(None, description="Filter by stored predicted failure decision"),
+    model_version: Optional[str] = Query(None, max_length=64, description="Filter by stored model version"),
     since_hours: Optional[int] = Query(None, ge=1, description="Only predictions in the last N hours"),
+    date_from: Optional[date] = Query(None, description="Inclusive UTC start date (YYYY-MM-DD)"),
+    date_to: Optional[date] = Query(None, description="Inclusive UTC end date (YYYY-MM-DD)"),
+    sort_order: Literal["desc", "asc"] = Query("desc", description="Sort by predicted_at desc or asc"),
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(20, ge=1, le=200, description="Items per page"),
     ctx: AuthContext = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    records, total = crud.get_prediction_history(
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise HTTPException(status_code=422, detail="date_from must not be after date_to")
+    dt_from = datetime.combine(date_from, time.min) if date_from is not None else None
+    dt_to = datetime.combine(date_to, time.max) if date_to is not None else None
+    rows, total, summary = crud.get_prediction_history_page(
         db,
         organization_id=ctx.organization.id,
         machine_id=machine_id,
+        search=search,
         dataset=dataset,
         health_status=health_status,
         is_anomaly=is_anomaly,
+        predicted_failure=predicted_failure,
+        model_version=model_version,
         since_hours=since_hours,
+        date_from=dt_from,
+        date_to=dt_to,
+        sort_order=sort_order,
         page=page,
         page_size=page_size,
     )
@@ -1286,7 +1336,29 @@ def get_history(
         total=total,
         page=page,
         page_size=page_size,
-        items=[_record_to_item(r) for r in records],
+        items=[_record_to_item(r, machine_name=mname, machine_is_archived=march) for r, mname, march in rows],
+        summary=HistorySummary(**summary),
+    )
+
+
+@app.get("/history/records/{prediction_id}", response_model=PredictionDetailResponse)
+def get_history_record_detail(
+    prediction_id: int,
+    ctx: AuthContext = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    found = crud.get_prediction_record_by_id(
+        db,
+        organization_id=ctx.organization.id,
+        prediction_id=prediction_id,
+    )
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"Prediction record '{prediction_id}' not found")
+    r, mname, march = found
+    item = _record_to_item(r, machine_name=mname, machine_is_archived=march)
+    return PredictionDetailResponse(
+        **item.model_dump(),
+        input_features=r.input_features,
     )
 
 
@@ -1305,7 +1377,7 @@ def get_machine_history(
     )
     if machine is None:
         raise HTTPException(status_code=404, detail=f"Machine '{machine_id}' not found")
-    records, total = crud.get_prediction_history(
+    rows, total, summary = crud.get_prediction_history_page(
         db,
         organization_id=ctx.organization.id,
         machine_id=machine_id,
@@ -1316,7 +1388,8 @@ def get_machine_history(
         total=total,
         page=page,
         page_size=page_size,
-        items=[_record_to_item(r) for r in records],
+        items=[_record_to_item(r, machine_name=mname, machine_is_archived=march) for r, mname, march in rows],
+        summary=HistorySummary(**summary),
     )
 
 

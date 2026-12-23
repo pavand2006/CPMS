@@ -1,0 +1,82 @@
+/* Stage 07E.3 / Completion: Dedicated ML Analytics View */
+
+.ana-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.ana-header h2 {
+  margin: 0 0 4px;
+  font-size: 1.35rem;
+}
+
+.ana-header p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+}
+
+.ana-families-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 18px;
+  margin-bottom: 18px;
+}
+
+.ana-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.ana-cm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(110px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ana-cm-cell {
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.ana-cm-cell .cm-lbl {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ana-cm-cell .cm-val {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+.ana-bar-track {
+  width: 100%;
+  height: 8px;
+  background: var(--bg-elevated);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.ana-bar-fill {
+  height: 100%;
+  background: var(--brand-primary);
+  border-radius: 4px;
+}
+
+@media (max-width: 560px) {
+  .ana-families-grid {
+    grid-template-columns: 1fr;
+  }
+}

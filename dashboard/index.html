@@ -13,79 +13,77 @@
 <link rel="stylesheet" href="/static/css/overview.css">
 <link rel="stylesheet" href="/static/css/machines.css">
 <link rel="stylesheet" href="/static/css/predictions.css">
+<link rel="stylesheet" href="/static/css/history.css">
+<link rel="stylesheet" href="/static/css/analytics.css">
 <link rel="stylesheet" href="/static/css/responsive.css">
 </head>
 
 <body>
-<a class="skip-link" href="#appContent">Skip to main content</a>
+  <a class="skip-link" href="#appContent">Skip to main content</a>
 
-<div class="app-shell">
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="app-shell">
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
 
-  <aside class="app-sidebar" id="appSidebar" aria-label="Primary navigation">
-    <div class="brand-header">
-      <img class="brand-logo" src="/static/assets/logo.svg" alt="CPMS logo" width="30" height="30">
-      <div>
-        <div class="brand-title">CPMS</div>
-        <div class="brand-sub">Industrial equipment intelligence</div>
-      </div>
-    </div>
-
-    <div class="org-context">
-      <div class="org-label">Active Organization</div>
-      <div class="org-name-row">
-        <span class="org-name" id="orgName">Loading organization...</span>
-        <span class="role-badge" id="roleBadge">—</span>
-      </div>
-      <select class="org-switcher" id="orgSwitcher" aria-label="Switch active organization" style="display:none;"></select>
-    </div>
-
-    <nav class="nav-sections" id="sidebarNav" aria-label="Workspace sections"></nav>
-
-    <div class="sidebar-footer">
-      <div class="user-summary">
-        <div class="u-name" id="userName">Loading...</div>
-        <div class="u-email" id="userEmail"></div>
-      </div>
-      <button type="button" class="btn btn-secondary" id="logoutBtn">Sign out</button>
-    </div>
-  </aside>
-
-  <div class="app-workspace">
-    <header class="app-topbar">
-      <div class="topbar-left">
-        <button
-          type="button"
-          class="btn-icon sidebar-toggle"
-          id="sidebarToggle"
-          aria-label="Toggle navigation menu"
-          aria-expanded="false"
-          aria-controls="appSidebar"
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <line x1="3" y1="6" x2="21" y2="6"></line>
-            <line x1="3" y1="12" x2="21" y2="12"></line>
-            <line x1="3" y1="18" x2="21" y2="18"></line>
-          </svg>
-        </button>
-        <h1 class="topbar-title" id="topbarTitle">Fleet Overview</h1>
-      </div>
-      <div class="topbar-right">
-        <span class="org-name" id="topbarOrg" style="font-size:12px; color:var(--text-secondary);"></span>
-        <div class="api-pill" aria-live="polite">
-          <span class="dot dim" id="apiStatusDot"></span>
-          <span id="apiStatusText">Checking API</span>
+    <aside class="app-sidebar" id="appSidebar" aria-label="Primary navigation">
+      <div class="brand-header">
+        <img class="brand-logo" src="/static/assets/logo.svg" alt="CPMS logo" width="30" height="30">
+        <div>
+          <div class="brand-title">CPMS</div>
+          <div class="brand-sub">Industrial equipment intelligence</div>
         </div>
       </div>
-    </header>
 
-    <main class="app-main" id="appContent" tabindex="-1"></main>
+      <div class="org-context">
+        <div class="org-label">Active Organization</div>
+        <div class="org-name-row">
+          <span class="org-name" id="orgName">Loading organization...</span>
+          <span class="role-badge" id="roleBadge">—</span>
+        </div>
+        <select class="org-switcher" id="orgSwitcher" aria-label="Switch active organization"
+          style="display:none;"></select>
+      </div>
+
+      <nav class="nav-sections" id="sidebarNav" aria-label="Workspace sections"></nav>
+
+      <div class="sidebar-footer">
+        <div class="user-summary">
+          <div class="u-name" id="userName">Loading...</div>
+          <div class="u-email" id="userEmail"></div>
+        </div>
+        <button type="button" class="btn btn-secondary" id="logoutBtn">Sign out</button>
+      </div>
+    </aside>
+
+    <div class="app-workspace">
+      <header class="app-topbar">
+        <div class="topbar-left">
+          <button type="button" class="btn-icon sidebar-toggle" id="sidebarToggle" aria-label="Toggle navigation menu"
+            aria-expanded="false" aria-controls="appSidebar">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" aria-hidden="true">
+              <line x1="3" y1="6" x2="21" y2="6"></line>
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+              <line x1="3" y1="18" x2="21" y2="18"></line>
+            </svg>
+          </button>
+          <h1 class="topbar-title" id="topbarTitle">Fleet Overview</h1>
+        </div>
+        <div class="topbar-right">
+          <span class="org-name" id="topbarOrg" style="font-size:12px; color:var(--text-secondary);"></span>
+          <div class="api-pill" aria-live="polite">
+            <span class="dot dim" id="apiStatusDot"></span>
+            <span id="apiStatusText">Checking API</span>
+          </div>
+        </div>
+      </header>
+
+      <main class="app-main" id="appContent" tabindex="-1"></main>
+    </div>
   </div>
-</div>
 
-<div class="toast-region" id="toastRegion" aria-live="polite"></div>
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
-<script type="module" src="/static/js/app.js"></script>
+  <script type="module" src="/static/js/app.js"></script>
 </body>
 
 </html>

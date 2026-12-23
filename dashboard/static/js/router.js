@@ -7,6 +7,9 @@ export const ROUTES = {
   predictions: { title: "Predictions", navId: "predictions" },
   history: { title: "Prediction History", navId: "history" },
   analytics: { title: "ML Analytics", navId: "analytics" },
+  monitoring: { title: "Simulated Monitoring", navId: "monitoring" },
+  alerts: { title: "Fleet Alerts", navId: "alerts" },
+  maintenance: { title: "Maintenance Guidance", navId: "maintenance" },
   organization: { title: "Organization Administration", navId: "organization", adminOnly: true },
   account: { title: "Account Settings", navId: "account" },
 };

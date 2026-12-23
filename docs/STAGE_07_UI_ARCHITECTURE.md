@@ -227,3 +227,14 @@
 - **Reusable SHAP Component**: `dashboard/static/js/components/shap_chart.js` (signed zero-baseline bar chart, deterministic `|value|` ordering, table alternative, explicit `shap_tree_explainer` vs. `fallback_feature_importance` vs. unavailable distinction, non-causal disclaimer).
 - **Backend Extension**: Additive `feature_count` and ordered `feature_names` on `GET /models/info` in `src/serving/main.py`.
 - **Verification**: `92 passed, 0 failed, 0 skipped` (`pytest tests/ -v`), `22/22` disposable-DB live HTTP integration passed, large-fleet (`205` active) pagination verified, `40/40` manual browser acceptance passed; `stage07e1_integration.py` kept outside repository in scratch.
+
+---
+
+## Stage 07E.2 Implementation Status (Prediction History Workspace)
+
+- **Dedicated View & Styles**: `#history` -> `dashboard/static/js/views/history.js` and `dashboard/static/css/history.css`.
+- **Additive Backend Extensions**:
+  - `GET /history`: optional `search`, `date_from`, `date_to`, `sort_order` (`desc` | `asc`), `summary` (`total_records`, `anomaly_flagged_records`, `distinct_machines`), and `Machine` outer-join (`machine_name`, `machine_is_archived`, zero N+1 queries).
+  - `GET /history/records/{prediction_id}`: organization-scoped single-record inspector including `input_features` (`404` across orgs).
+- **Historical Integrity**: Missing `classification_threshold`, `predicted_failure`, and `model_version` on historical `PredictionRecord` rows are explicitly marked `"Not stored on historical record"`; reuses `shap_chart.js` and `dialog.js`.
+- **Verification**: `94 passed, 0 failed, 0 skipped` (`pytest tests/ -v`), `26/26` applicable disposable-DB HTTP integration checks passed; ready for manual browser acceptance.

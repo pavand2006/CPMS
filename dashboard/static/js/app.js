@@ -6,9 +6,14 @@ import { announceToast } from "./components/toast.js";
 import { createRouter, ROUTES } from "./router.js";
 import { beginOrgSwitch, currentOrgToken, getState, nextRequestSignal, setState } from "./store.js";
 import { escapeHtml } from "./utils.js";
-import { mountLegacyCompatView } from "./views/legacy_compat.js";
+import { mountAccountView } from "./views/account.js";
+import { mountAnalyticsView } from "./views/analytics.js";
+import { mountHistoryView } from "./views/history.js";
 import { mountMachineDetailView } from "./views/machine_detail.js";
 import { mountMachinesView } from "./views/machines.js";
+import { mountMonitoringView } from "./views/monitoring.js";
+import { mountAlertsView, mountMaintenanceView } from "./views/operations.js";
+import { mountOrganizationView } from "./views/organization.js";
 import { mountOverviewView } from "./views/overview.js";
 import { mountPredictionsView } from "./views/predictions.js";
 
@@ -168,11 +173,29 @@ function mountCurrentRoute() {
   if (activeRouteState.name === "predictions") {
     return mountPredictionsView(root);
   }
+  if (activeRouteState.name === "history") {
+    return mountHistoryView(root);
+  }
+  if (activeRouteState.name === "analytics") {
+    return mountAnalyticsView(root);
+  }
+  if (activeRouteState.name === "monitoring") {
+    return mountMonitoringView(root);
+  }
+  if (activeRouteState.name === "alerts") {
+    return mountAlertsView(root);
+  }
+  if (activeRouteState.name === "maintenance") {
+    return mountMaintenanceView(root);
+  }
+  if (activeRouteState.name === "organization") {
+    return mountOrganizationView(root);
+  }
+  if (activeRouteState.name === "account") {
+    return mountAccountView(root, { onSwitchOrg: handleSwitchOrg, onLogout: handleLogout });
+  }
 
-  return mountLegacyCompatView(root, {
-    route: activeRouteState,
-    reloadFleet: () => loadOrgOperationalData(currentOrgToken(), nextRequestSignal()),
-  });
+  return mountOverviewView(root);
 }
 
 initShell({ onSwitchOrg: handleSwitchOrg, onLogout: handleLogout });

@@ -398,9 +398,14 @@ Stage 06D extends CPMS with full organization-scoped machine lifecycle managemen
   - **Stage 07E.1 Dedicated Manual Prediction Workspace (`/dashboard#predictions`)**:
     - `dashboard/static/js/views/predictions.js`, `dashboard/static/css/predictions.css`, `dashboard/static/js/components/shap_chart.js`, and additive `feature_count`/`feature_names` on `GET /models/info`.
     - Supports searchable multi-page active equipment selection, AI4I structured sensor form (Kelvin, rpm, Nm, min, explicit `L`/`M`/`H` selection), C-MAPSS 108-feature engineered JSON workspace, duplicate-submission prevention with no automatic retry on network failure, uncalibrated risk & stored threshold display, RUL/anomaly integrity, and signed SHAP vs. unsigned fallback attribution chart with table alternative.
-    - **Stage 07E Roadmap**: `07E.1` Manual Prediction Workspace (implemented, pending manual acceptance), `07E.2` Prediction History, `07E.3` ML Analytics.
+    - **Stage 07E Roadmap**: `07E.1` Manual Prediction Workspace (completed, `c0d1afe`), `07E.2` Prediction History (implemented, pending manual acceptance), `07E.3` ML Analytics.
     - **Stage 07E.1 Verification**: Automated suite `92 passed, 0 failed, 0 skipped, 22 warnings`; 22-check disposable-DB live HTTP integration passed (`22/22`); large-fleet active-machine pagination verified (`205` active + archived + cross-org); manual browser acceptance `40/40` passed.
     - **Temporary Verification Script Note**: `stage07e1_integration.py` is stored outside the repository in the session scratch directory and excluded from Git.
+  - **Stage 07E.2 Dedicated Prediction History Workspace (`/dashboard#history`)**:
+    - `dashboard/static/js/views/history.js`, `dashboard/static/css/history.css`, plus additive backend extensions in `src/db/crud.py` and `src/serving/main.py` (`GET /history` optional `search`, `date_from`, `date_to`, `sort_order`, `summary`; `GET /history/records/{prediction_id}` individual record detail with `input_features`, `404` across orgs).
+    - Supports organization-wide & machine-specific history (including archived machines), server-side filtering & date range validation before pagination, deterministic `(predicted_at, id)` ordering, page size `25` default, and reusable SHAP/fallback attribution inspector via `shap_chart.js` and `dialog.js`.
+    - Historical `PredictionRecord` rows do not store prior thresholds, binary decisions, or model versions and display those fields as `"Not stored on historical record"`.
+    - **Stage 07E.2 Verification**: Automated suite `94 passed, 0 failed, 0 skipped, 22 warnings`; 26/26 applicable disposable-DB live HTTP integration checks passed (2 N/A: `predicted_failure` & `model_version` filters); pending manual browser acceptance.
 
 ---
 

@@ -119,6 +119,9 @@ class PredictionRecord(Base):
     recommended_action: Mapped[str] = mapped_column(Text, nullable=False)
 
     model_name: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    classification_threshold: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    predicted_failure: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    model_version: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     shap_factors: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     input_features: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 

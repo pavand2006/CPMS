@@ -11,10 +11,10 @@ const WORKSPACE_NAV = [
   { id: "analytics", label: "ML Analytics", hash: "#analytics" },
 ];
 
-const OPERATIONS_FUTURE = [
-  { id: "monitoring", label: "Live Monitoring" },
-  { id: "alerts", label: "Alerts" },
-  { id: "maintenance", label: "Maintenance" },
+const OPERATIONS_NAV = [
+  { id: "monitoring", label: "Simulated Monitoring", hash: "#monitoring" },
+  { id: "alerts", label: "Alerts", hash: "#alerts" },
+  { id: "maintenance", label: "Maintenance", hash: "#maintenance" },
 ];
 
 export function initShell({ onSwitchOrg, onLogout }) {
@@ -85,12 +85,11 @@ export function initShell({ onSwitchOrg, onLogout }) {
       </li>
     `).join("");
 
-    const futureItems = OPERATIONS_FUTURE.map(item => `
+    const operationsItems = OPERATIONS_NAV.map(item => `
       <li>
-        <span class="nav-disabled" aria-disabled="true" title="Planned for a future stage">
+        <a class="nav-link" href="${item.hash}" ${activeNavId === item.id ? 'aria-current="page"' : ""}>
           <span style="display:inline-flex; align-items:center; gap:9px;">${renderIconSvg(item.id, 15)}<span>${escapeHtml(item.label)}</span></span>
-          <span class="coming-soon-tag">Coming Soon</span>
-        </span>
+        </a>
       </li>
     `).join("");
 
@@ -118,7 +117,7 @@ export function initShell({ onSwitchOrg, onLogout }) {
         </div>
         <div>
           <div class="nav-group-title">Operations</div>
-          <ul class="nav-list">${futureItems}</ul>
+          <ul class="nav-list">${operationsItems}</ul>
         </div>
         <div>
           <div class="nav-group-title">Administration</div>
