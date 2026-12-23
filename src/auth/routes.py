@@ -1,6 +1,7 @@
 """Authentication API routes: register, login, logout, and current-user context."""
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -143,6 +144,11 @@ def register(
     verify_trusted_origin(request)
     verify_json_content_type(request)
     _set_no_store_headers(response)
+    if os.environ.get("CPMS_ALLOW_PUBLIC_REGISTRATION", "true").strip().lower() in {"0", "false", "no"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Public registration is disabled for this deployment.",
+        )
 
     ip = _client_ip(request)
     ip_key = f"reg:ip:{ip}"

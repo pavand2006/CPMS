@@ -1,11 +1,16 @@
 FROM python:3.11-slim
 
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    ENVIRONMENT=production \
+    MODEL_DIR=/app/models \
+    MODEL_DIR_AI4I=/app/models_ai4i \
+    PORT=8000
+
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgomp1 \
-    libpq-dev \
-    gcc \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt constraints.txt ./
@@ -13,17 +18,22 @@ RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
 COPY src/ ./src/
 COPY alembic/ ./alembic/
-COPY alembic.ini .
-COPY models/ ./models/
-COPY models_ai4i/ ./models_ai4i/
+COPY alembic.ini ./
 COPY dashboard/ ./dashboard/
+COPY scripts/ ./scripts/
+
+# Package only validated Stage 05B serving bundles (verified fail-closed below)
+COPY runtime_artifacts/models/ /app/models/
+COPY runtime_artifacts/models_ai4i/ /app/models_ai4i/
+RUN python scripts/verify_serving_bundle.py
+
+RUN useradd --create-home --uid 10001 cpms \
+    && chown -R cpms:cpms /app
+USER cpms
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8000\")}/health')" || exit 1
 
-# Default: run migrations then start the server.
-# Docker Compose overrides this with its own command; this CMD is used
-# when the image is run standalone (e.g. ECS Fargate task).
-CMD ["sh", "-c", "alembic upgrade head && uvicorn src.serving.main:app --host 0.0.0.0 --port 8000"]
+CMD ["python", "scripts/start_prod.py"]

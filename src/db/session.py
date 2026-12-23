@@ -16,10 +16,23 @@ import os
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 
-DATABASE_URL: str = os.environ.get(
-    "DATABASE_URL",
-    "sqlite:///./pdm_local.db",  # safe default — no creds required
-)
+def _resolve_database_url() -> str:
+    env_mode = os.environ.get("ENVIRONMENT", "development").strip().lower()
+    raw = os.environ.get("DATABASE_URL", "").strip()
+    if not raw:
+        if env_mode == "production":
+            raise RuntimeError("DATABASE_URL must be configured when ENVIRONMENT=production")
+        raw = "sqlite:///./pdm_local.db"
+    if raw.startswith("postgres://"):
+        raw = "postgresql+psycopg2://" + raw[len("postgres://"):]
+    elif raw.startswith("postgresql://"):
+        raw = "postgresql+psycopg2://" + raw[len("postgresql://"):]
+    if env_mode == "production" and raw.startswith("sqlite"):
+        raise RuntimeError("SQLite DATABASE_URL is not permitted when ENVIRONMENT=production")
+    return raw
+
+
+DATABASE_URL: str = _resolve_database_url()
 
 # SQLite needs check_same_thread=False for FastAPI's sync workers
 _connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}

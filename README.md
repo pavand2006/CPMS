@@ -407,6 +407,8 @@ Stage 06D extends CPMS with full organization-scoped machine lifecycle managemen
     - Historical `PredictionRecord` rows do not store prior thresholds, binary decisions, or model versions and display those fields as `"Not stored on historical record"`.
     - **Stage 07E.2 Verification**: Automated suite `94 passed, 0 failed, 0 skipped, 22 warnings`; 26/26 applicable disposable-DB live HTTP integration checks passed (2 N/A: `predicted_failure` & `model_version` filters); pending manual browser acceptance.
 
+- **Deployment Preparation**: See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for trusted Stage 05B container packaging (`Dockerfile`, `.dockerignore`, `scripts/verify_serving_bundle.py`, `scripts/start_prod.py`), PostgreSQL configuration, resource sizing, and restricted portfolio hosting guidance.
+
 ---
 
 ## License
