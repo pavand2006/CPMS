@@ -51,22 +51,30 @@ def _ensure_models_downloaded(root: Path) -> None:
 
 def main() -> None:
     env_mode = os.environ.get("ENVIRONMENT", "development").strip().lower()
-    db_url = os.environ.get("DATABASE_URL", "").strip()
-
-    if env_mode == "production":
-        if not db_url:
-            print("[FATAL] DATABASE_URL must be set in production.", file=sys.stderr)
-            raise SystemExit(1)
-        if db_url.startswith("sqlite"):
-            print("[FATAL] SQLite DATABASE_URL is not permitted when ENVIRONMENT=production.", file=sys.stderr)
-            raise SystemExit(1)
+    raw_db = os.environ.get("DATABASE_URL", "")
+    port = os.environ.get("PORT", "8000")
+    print(f"[STARTUP] environment={env_mode} port={port} database_url_present={bool(raw_db.strip())}", flush=True)
 
     root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root))
+    from sqlalchemy.engine import make_url
+    from src.db.session import _resolve_database_url
+
+    try:
+        resolved_url = _resolve_database_url()
+        parsed = make_url(resolved_url)
+        sslmode = parsed.query.get("sslmode", "none")
+        print(f"[STARTUP] database_url_parsed=ok driver={parsed.drivername} sslmode={sslmode}", flush=True)
+    except Exception as exc:
+        print(f"[FATAL] Database URL validation failed: {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(1)
+
+    print("[STARTUP] Verifying model bundles...", flush=True)
     _ensure_models_downloaded(root)
     subprocess.run([sys.executable, str(root / "scripts/verify_serving_bundle.py")], check=True)
+    print("[STARTUP] Running Alembic migrations...", flush=True)
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=str(root), check=True)
-
-    port = os.environ.get("PORT", "8000")
+    print("[STARTUP] Migrations complete. Launching Uvicorn (1 worker)...", flush=True)
     cmd = [
         sys.executable,
         "-m",

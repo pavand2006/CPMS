@@ -14,11 +14,24 @@ from __future__ import annotations
 
 import os
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
+
+
+def _clean_raw_database_url(raw: str) -> str:
+    val = raw.strip()
+    if val.startswith("DATABASE_URL="):
+        val = val[len("DATABASE_URL="):].strip()
+    if val.startswith("psql "):
+        val = val[len("psql "):].strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1].strip()
+    return val
+
 
 def _resolve_database_url() -> str:
     env_mode = os.environ.get("ENVIRONMENT", "development").strip().lower()
-    raw = os.environ.get("DATABASE_URL", "").strip()
+    raw = _clean_raw_database_url(os.environ.get("DATABASE_URL", ""))
     if not raw:
         if env_mode == "production":
             raise RuntimeError("DATABASE_URL must be configured when ENVIRONMENT=production")
@@ -33,6 +46,12 @@ def _resolve_database_url() -> str:
         if env_mode == "production" or ".neon.tech" in raw:
             sep = "&" if "?" in raw else "?"
             raw = f"{raw}{sep}sslmode=require"
+    try:
+        make_url(raw)
+    except Exception as exc:
+        raise ValueError(
+            "DATABASE_URL could not be parsed as a valid SQLAlchemy URL (check for stray quotes or whitespace)"
+        ) from exc
     return raw
 
 

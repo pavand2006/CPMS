@@ -52,6 +52,23 @@ def test_resolve_database_url_normalizes_postgres_and_rejects_sqlite_in_prod(mon
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db.neon.tech:5432/cpms?sslmode=require")
     assert _resolve_database_url() == "postgresql+psycopg2://u:p@db.neon.tech:5432/cpms?sslmode=require"
 
+    # Quoted, whitespace-padded, psql-prefixed, and %-encoded Neon URLs
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        '  "postgresql://neondb_owner:p%40ss%25word@ep-test.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"  ',
+    )
+    assert (
+        _resolve_database_url()
+        == "postgresql+psycopg2://neondb_owner:p%40ss%25word@ep-test.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+
+    monkeypatch.setenv("DATABASE_URL", "psql 'postgresql://u:p@ep-test.neon.tech/neondb'")
+    assert _resolve_database_url() == "postgresql+psycopg2://u:p@ep-test.neon.tech/neondb?sslmode=require"
+
+    alembic_env = (ROOT / "alembic/env.py").read_text(encoding="utf-8")
+    assert "_resolve_database_url" in alembic_env
+    assert "config.set_main_option" not in alembic_env
+
     monkeypatch.setenv("DATABASE_URL", "sqlite:///./pdm_local.db")
     try:
         _resolve_database_url()
